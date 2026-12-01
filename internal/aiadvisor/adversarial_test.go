@@ -136,11 +136,11 @@ func TestAdversarial_TokenMapZeroizationAndConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ref := tm.Add("AKIA" + "IOSFODNN7EXAMPLE", "aws")
+			ref := tm.Add("AKIA"+"IOSFODNN7EXAMPLE", "aws")
 			if !validPlaceholderRe.MatchString(ref) {
 				t.Errorf("invalid placeholder format: %q", ref)
 			}
-			if sec, ok := tm.GetSecret(ref); !ok || sec != "AKIA" + "IOSFODNN7EXAMPLE" {
+			if sec, ok := tm.GetSecret(ref); !ok || sec != "AKIA"+"IOSFODNN7EXAMPLE" {
 				t.Errorf("unexpected secret lookup: %q, %v", sec, ok)
 			}
 		}()
@@ -206,7 +206,7 @@ func TestAdversarial_OpenAIWirePayloadHasZeroSecretLeakage(t *testing.T) {
 	if resp.Model != "gpt-4o-mini" {
 		t.Fatalf("expected auto model to resolve to gpt-4o-mini, got %q", resp.Model)
 	}
-	if strings.Contains(capturedBody, "AKIA" + "IOSFODNN7EXAMPLE") || strings.Contains(capturedBody, "k9J2m!xQ8$vP4zL7*wR1tY6#bN3cV5mZ") {
+	if strings.Contains(capturedBody, "AKIA"+"IOSFODNN7EXAMPLE") || strings.Contains(capturedBody, "k9J2m!xQ8$vP4zL7*wR1tY6#bN3cV5mZ") {
 		t.Fatalf("wire body leaked unredacted credential: %s", capturedBody)
 	}
 	if !strings.Contains(capturedBody, "[SECRET_REF_") {
