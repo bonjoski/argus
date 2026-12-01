@@ -30,6 +30,7 @@
 | **Pre-Flight Package Vetting** | Inspect package provenance before install hooks execute:<br/>`argus vet npm express` / `argus vet pypi requests --why` | [Pre-Flight Interception](docs/use-cases/01-preflight-slopsquat-interception.md) |
 | **Offline & Lockfile Auditing** | Audit lockfiles and git diffs for tampered checksums or phantom packages:<br/>`argus vet --lockfile package-lock.json` / `argus vet --diff` | [Offline Inspection](docs/use-cases/02-offline-package-inspection.md) |
 | **Canonical MCP Server (`UB-MCP-v1` + `BLPR-v1`)** | Start the local STDIO MCP server exposing `argus_vet` for Claude Code, Cursor, and Antigravity (returns calm ≤3-line text + `FixForwardError` `structuredContent` and emits atomic signed `BLPR-v1` receipts under `FABRIAL_RECEIPT_DIR`):<br/>`argus mcp` / `argus mcp --help` | [Slopsquat Defense](docs/use-cases/05-slopsquat-ai-hallucination-defense.md) |
+| **PPMS v1 Policy Manifest & EPVP v1 Delegated Validation** | Emit Argus's canonical JSON policy manifest or validate policy blocks fail-closed via stdin (zero argv leakage):<br/>`argus policy manifest` · `echo '{"protocol_version":"1.0","tool":"argus","policy":{"strict_slopsquatting":true,"action_on_breach":"SIGKILL"}}' \| argus policy validate --stdin` | [`policy.manifest.json`](policy.manifest.json) |
 
 Example calm Fix-Forward output (default ≤3 lines; add `--why` for Quarry signals & OWASP-LLM03/CWE-829 details):
 

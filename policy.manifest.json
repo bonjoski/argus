@@ -1,0 +1,241 @@
+{
+  "$schema": "https://bonjoski.dev/schemas/ppms-v1.json",
+  "manifest_version": "1.0",
+  "epvp_version": "1.0",
+  "tool": "argus",
+  "display_name": "Argus Pre-Flight Supply Chain & Slopsquatting Interceptor",
+  "version": "0.11.9",
+  "description": "Pre-flight dependency provenance verifier, Quarry behavioral analyzer, slopsquatting detector, and killswitch bus.",
+  "category": "supply_chain",
+  "documentation_url": "https://github.com/bonjoski/argus/blob/main/README.md",
+  "schema": {
+    "type": "object",
+    "required": ["strict_slopsquatting", "action_on_breach"],
+    "additionalProperties": false,
+    "properties": {
+      "allowed_registries": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "https://registry.npmjs.org",
+          "https://pypi.org/simple",
+          "https://crates.io",
+          "https://proxy.golang.org"
+        ],
+        "description": "Trusted upstream package registry base URLs permitted for downloads",
+        "merge_strategy": "intersection",
+        "ui": {
+          "widget": "tag_list",
+          "label": "Allowed Registries"
+        }
+      },
+      "blocked_registries": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "untrusted-registry.io",
+          "internal-mirror.xyz"
+        ],
+        "description": "Explicitly blocked package registry hosts or URLs",
+        "merge_strategy": "union",
+        "ui": {
+          "widget": "tag_list",
+          "label": "Blocked Registries"
+        }
+      },
+      "allowed_internal_scopes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "@bonjo/*",
+          "@bonjoski/*"
+        ],
+        "description": "Internal package namespace patterns permitted to bypass public-registry confusion alerts",
+        "merge_strategy": "intersection",
+        "ui": {
+          "widget": "tag_list",
+          "label": "Allowed Internal Scopes"
+        }
+      },
+      "strict_slopsquatting": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable strict LLM hallucination and slopsquatting pre-flight blocking",
+        "merge_strategy": "fail_closed_or",
+        "ui": {
+          "widget": "checkbox",
+          "label": "Strict Slopsquatting Defense"
+        }
+      },
+      "max_levenshtein_distance": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "default": 2,
+        "description": "Maximum edit distance to popular packages flagged as typosquatting",
+        "merge_strategy": "max",
+        "ui": {
+          "widget": "number",
+          "label": "Max Typosquat Edit Distance"
+        }
+      },
+      "min_package_age_hours": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 8760,
+        "default": 72,
+        "description": "Minimum publication age in hours before a newly published package is trusted",
+        "merge_strategy": "max",
+        "ui": {
+          "widget": "number",
+          "label": "Minimum Package Age (hours)"
+        }
+      },
+      "quarry_engine_enabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable Quarry AST & behavioral install-script analysis",
+        "merge_strategy": "fail_closed_or",
+        "ui": {
+          "widget": "checkbox",
+          "label": "Enable Quarry Engine"
+        }
+      },
+      "min_quarry_reputation_score": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 70,
+        "description": "Minimum Quarry provenance reputation score (0-100) required to permit install",
+        "merge_strategy": "max",
+        "ui": {
+          "widget": "number",
+          "label": "Min Quarry Reputation Score"
+        }
+      },
+      "killswitch_bus_active": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable local UDS killswitch bus for immediate process termination on breach",
+        "merge_strategy": "fail_closed_or",
+        "ui": {
+          "widget": "checkbox",
+          "label": "Killswitch Bus Active"
+        }
+      },
+      "action_on_breach": {
+        "type": "string",
+        "enum": ["SIGKILL", "BLOCK", "WARN"],
+        "enum_order": ["SIGKILL", "BLOCK", "WARN"],
+        "default": "SIGKILL",
+        "description": "Enforcement action taken when a critical supply-chain violation is detected",
+        "merge_strategy": "most_restrictive",
+        "ui": {
+          "widget": "select",
+          "label": "Action On Breach"
+        }
+      },
+      "supported_package_managers": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "npm",
+            "pnpm",
+            "yarn",
+            "bun",
+            "pip",
+            "uv",
+            "cargo",
+            "go",
+            "rubygems",
+            "composer",
+            "maven",
+            "nuget",
+            "swift"
+          ]
+        },
+        "default": ["npm", "pip", "cargo", "go", "rubygems", "composer"],
+        "description": "Package manager ecosystems guarded by Argus shims and pre-flight vetting",
+        "merge_strategy": "union",
+        "ui": {
+          "widget": "tag_list",
+          "label": "Supported Package Managers"
+        }
+      }
+    }
+  },
+  "defaults": {
+    "baseline": {
+      "allowed_registries": [
+        "https://registry.npmjs.org",
+        "https://pypi.org/simple",
+        "https://crates.io",
+        "https://proxy.golang.org"
+      ],
+      "blocked_registries": [
+        "untrusted-registry.io",
+        "internal-mirror.xyz"
+      ],
+      "allowed_internal_scopes": [
+        "@bonjo/*",
+        "@bonjoski/*"
+      ],
+      "strict_slopsquatting": true,
+      "max_levenshtein_distance": 2,
+      "min_package_age_hours": 72,
+      "quarry_engine_enabled": true,
+      "min_quarry_reputation_score": 70,
+      "killswitch_bus_active": true,
+      "action_on_breach": "SIGKILL",
+      "supported_package_managers": [
+        "npm",
+        "pip",
+        "cargo",
+        "go",
+        "rubygems",
+        "composer"
+      ]
+    },
+    "hardened": {
+      "allowed_registries": [
+        "https://registry.npmjs.org",
+        "https://pypi.org/simple",
+        "https://crates.io",
+        "https://proxy.golang.org"
+      ],
+      "blocked_registries": [
+        "untrusted-registry.io",
+        "internal-mirror.xyz"
+      ],
+      "allowed_internal_scopes": [
+        "@bonjoski/*"
+      ],
+      "strict_slopsquatting": true,
+      "max_levenshtein_distance": 3,
+      "min_package_age_hours": 168,
+      "quarry_engine_enabled": true,
+      "min_quarry_reputation_score": 85,
+      "killswitch_bus_active": true,
+      "action_on_breach": "SIGKILL",
+      "supported_package_managers": [
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "pip",
+        "uv",
+        "cargo",
+        "go",
+        "rubygems",
+        "composer"
+      ]
+    }
+  }
+}
