@@ -42,8 +42,8 @@ func TestExplainCmd_WithAI(t *testing.T) {
 	}
 
 	out := buf.String()
-	if !strings.Contains(out, "[Shield Protected AI Advisory]") {
-		t.Errorf("expected Shield AI Advisory in output, got: %s", out)
+	if !strings.Contains(out, "[Local Redacted AI Advisory]") {
+		t.Errorf("expected Local Redacted AI Advisory in output, got: %s", out)
 	}
 }
 

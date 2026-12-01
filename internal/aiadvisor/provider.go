@@ -84,7 +84,7 @@ func NewProviderFromEnv() Provider {
 		return NewOllamaProvider(host, model)
 	}
 	return NewMockProvider(
-		"local-shield-advisor",
+		"local-argus-advisor",
 		"Recommendation: Store raw API tokens in Locksmith or hardware enclave; scrub plaintext files.",
 	)
 }

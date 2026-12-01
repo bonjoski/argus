@@ -25,7 +25,7 @@ var (
 	reAllowlistedPkg   = regexp.MustCompile(`^[a-zA-Z0-9@._/-]+$`)
 )
 
-// validateUBMCPv1ErrorSchema validates every constraint in spanreed/docs/schemas/ub-mcp-v1-error.schema.json.
+// validateUBMCPv1ErrorSchema validates every constraint in ub-mcp-v1-error.schema.json.
 func validateUBMCPv1ErrorSchema(t *testing.T, raw map[string]any) {
 	t.Helper()
 
@@ -116,7 +116,7 @@ func validateUBMCPv1ErrorSchema(t *testing.T, raw map[string]any) {
 	}
 }
 
-// validateBLPRv1Schema validates every constraint in spanreed/docs/schemas/blpr-v1.schema.json.
+// validateBLPRv1Schema validates every constraint in blpr-v1.schema.json.
 func validateBLPRv1Schema(t *testing.T, rawEnv []byte) Statement {
 	t.Helper()
 

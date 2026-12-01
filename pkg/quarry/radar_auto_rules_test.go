@@ -27,8 +27,8 @@ type radarAutoManifest struct {
 	Entries       []radarAutoManifestEntry `json:"entries"`
 }
 
-// TestRadarAutoAdvisoryRules validates every Quarry rule synthesized by Spanreed's
-// automated daily threat radar (RFC-2026-11-25-59). Every auto-generated rule must:
+// TestRadarAutoAdvisoryRules validates every auto-generated Quarry advisory rule
+// (RFC-2026-11-25-59). Every auto-generated rule must:
 //  1. Parse and compile cleanly with zero errors.
 //  2. Block a concrete vulnerable SemVer with action="kill".
 //  3. Fail closed (action="kill") when the version is omitted/unpinned or "latest".

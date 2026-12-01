@@ -95,14 +95,14 @@ func newExplainCmd() *cobra.Command {
 					return fmt.Errorf("ai completion failed: %w", err)
 				}
 
-				cmd.Println("\n[Shield Protected AI Advisory]")
+				cmd.Println("\n[Local Redacted AI Advisory]")
 				cmd.Println(resp.Content)
 			}
 			return nil
 		},
 	}
 
-	cmd.Flags().BoolVar(&explainAI, "ai", false, "Use Shield-protected AI inference to explain supply-chain risks and canonical alternatives")
+	cmd.Flags().BoolVar(&explainAI, "ai", false, "Use local redacted AI inference to explain supply-chain risks and canonical alternatives")
 	cmd.Flags().StringVar(&explainEcosystem, "ecosystem", "npm", "Package ecosystem (npm, pypi, cargo, go)")
 	cmd.Flags().BoolVar(&explainWhy, "why", false, "Show full Quarry provenance signals and CWE/OWASP LLM references")
 	cmd.Flags().BoolVar(&explainJSON, "json", false, "Emit structured UB-CLI-v2 FixForwardError JSON")
