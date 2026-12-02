@@ -243,6 +243,10 @@ func (d *Dispatcher) Broadcast(alert *Alert) error {
 	for _, target := range subs {
 		select {
 		case <-target.sub.done:
+			if isCritical {
+				d.totalDropped.Add(1)
+				d.backpressureFaults.Add(1)
+			}
 			continue
 		case target.sub.ch <- payload:
 			deliveredCount++
@@ -253,6 +257,8 @@ func (d *Dispatcher) Broadcast(alert *Alert) error {
 				select {
 				case <-target.sub.done:
 					timer.Stop()
+					d.totalDropped.Add(1)
+					d.backpressureFaults.Add(1)
 				case target.sub.ch <- payload:
 					timer.Stop()
 					deliveredCount++
