@@ -63,6 +63,8 @@ func init() {
 	rootCmd.AddCommand(newExplainCmd())
 	rootCmd.AddCommand(newMCPCmd())
 	rootCmd.AddCommand(newPolicyCmd())
+	rootCmd.AddCommand(newVetWorkspaceCmd())
+	rootCmd.AddCommand(newGitHookCmd())
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "version",
 		Short: "Print the version number of argus",
