@@ -115,8 +115,16 @@ func EmbeddedRulesDigest() string {
 
 // EvaluateEmbeddedPackageAdvisory evaluates all single-step embedded supply-chain Quarry advisory
 // rules (e.g. GHSA SemVer vulnerable_versions gates) lock-free and in-memory (<0.05ms).
-// Fails closed if embedded rules failed compilation.
+// Fails closed if embedded rules failed compilation or if ecosystem is omitted.
 func EvaluateEmbeddedPackageAdvisory(pkgName, version, rawCmd string) ([]*Alert, error) {
+	return EvaluateEmbeddedPackageAdvisoryForEcosystem("", pkgName, version, rawCmd)
+}
+
+// EvaluateEmbeddedPackageAdvisoryForEcosystem evaluates all single-step embedded supply-chain
+// Quarry advisory rules scoped to a canonicalized package ecosystem (e.g. "npm", "pypi", "cargo", "go").
+// When ecosystem is empty, ecosystem-scoped rules fail closed; when non-empty, rules belonging
+// to a different ecosystem are skipped to prevent cross-ecosystem namespace collisions.
+func EvaluateEmbeddedPackageAdvisoryForEcosystem(ecosystem, pkgName, version, rawCmd string) ([]*Alert, error) {
 	initEmbeddedCompiledRules()
 	if embeddedErr != nil {
 		return nil, embeddedErr
@@ -128,6 +136,9 @@ func EvaluateEmbeddedPackageAdvisory(pkgName, version, rawCmd string) ([]*Alert,
 		Command:   rawCmd,
 		Timestamp: time.Now(),
 		Args:      map[string]any{},
+	}
+	if eco := NormalizeEcosystem(ecosystem); eco != "" {
+		ev.Args["ecosystem"] = eco
 	}
 	if strings.TrimSpace(pkgName) != "" {
 		ev.Args["package"] = strings.TrimSpace(pkgName)

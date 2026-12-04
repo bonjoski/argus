@@ -179,3 +179,26 @@ func TestAdversarial_ARG02_EphemeralRunnersAndHardcodedShimBinary(t *testing.T) 
 		t.Fatalf("expected immutable absolute exec line in shim script, got:\n%s", script)
 	}
 }
+
+func TestParsePackageSpec_PyPIPEP503Canonicalization(t *testing.T) {
+	specs := []string{
+		"openssl-encrypt==1.4.5",
+		"openssl_encrypt==1.4.5",
+		"openssl.encrypt==1.4.5",
+		"openssl--encrypt==1.4.5",
+		"OPENSSL_._ENCRYPT[dev]==1.4.5",
+	}
+	for _, spec := range specs {
+		name, ver, err := ParseAndValidatePackageSpec(model.EcosystemPyPI, spec)
+		if err != nil {
+			t.Fatalf("ParseAndValidatePackageSpec(%q) unexpected error: %v", spec, err)
+		}
+		if name != "openssl-encrypt" || ver != "1.4.5" {
+			t.Fatalf("ParseAndValidatePackageSpec(%q) = (%q, %q), want (\"openssl-encrypt\", \"1.4.5\")", spec, name, ver)
+		}
+	}
+
+	if _, _, err := ParseAndValidatePackageSpec(model.EcosystemPyPI, "___==1.0.0"); err == nil {
+		t.Fatalf("expected separator-only PyPI package name to be rejected")
+	}
+}

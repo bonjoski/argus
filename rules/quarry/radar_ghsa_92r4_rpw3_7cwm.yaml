@@ -1,0 +1,14 @@
+name: radar_ghsa_92r4_rpw3_7cwm
+version: 1.0
+description: "GHSA-92r4-rpw3-7cwm: Block vulnerable github.com/Luzifer/ots \u2014 OTS Redis storage backend allows non-atomic one-time secret retrieval under concurrent requests"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/Luzifer/ots$"
+        vulnerable_versions: "<1.21.8"

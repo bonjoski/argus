@@ -15,6 +15,40 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var pep503SeparatorRe = regexp.MustCompile(`[-_.]+`)
+
+// NormalizeEcosystem maps common ecosystem aliases (e.g. "rust" -> "cargo", "pip" -> "pypi")
+// to canonical Argus ecosystem names.
+func NormalizeEcosystem(s string) string {
+	clean := strings.ToLower(strings.TrimSpace(s))
+	switch clean {
+	case "rust", "crates", "crates.io", "cargo":
+		return "cargo"
+	case "pip", "python", "pypi", "uv", "poetry":
+		return "pypi"
+	case "go", "golang", "gomod":
+		return "go"
+	case "npm", "node", "nodejs", "yarn", "pnpm", "bun":
+		return "npm"
+	case "swift", "swiftpm":
+		return "swift"
+	default:
+		return clean
+	}
+}
+
+// NormalizePyPIName applies PEP 503 canonicalization (lowercasing and collapsing
+// runs of '-', '_', and '.' into a single '-') to prevent separator smuggling.
+func NormalizePyPIName(name string) string {
+	return pep503SeparatorRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
+}
+
+// NormalizeCargoName applies crates.io equivalence (lowercasing and folding '_' to '-')
+// so underscore/hyphen variants cannot evade Cargo advisory rules.
+func NormalizeCargoName(name string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "_", "-")
+}
+
 // EventMatcher defines criteria to match an Event at Layer-7, Layer-3, or Supply Chain.
 type EventMatcher struct {
 	Layer          string   `yaml:"layer" json:"layer"`
@@ -200,7 +234,7 @@ func CompileRule(r *Rule) (*CompiledRule, error) {
 			cm := CompiledMatcher{
 				Raw:                  em,
 				NormLayer:            NormalizeLayer(em.Layer),
-				Ecosystem:            strings.ToLower(strings.TrimSpace(em.Ecosystem)),
+				Ecosystem:            NormalizeEcosystem(em.Ecosystem),
 				DestNotIn:            em.DestNotIn,
 				DestIn:               em.DestIn,
 				CheckSlopsquat:       em.CheckSlopsquat,
@@ -356,15 +390,31 @@ func (cm *CompiledMatcher) Matches(e *Event) bool {
 
 	// 7b. Ecosystem check (fail-closed if event omits ecosystem)
 	if cm.Ecosystem != "" {
-		if evEco := e.GetEcosystem(); evEco != "" && !strings.EqualFold(evEco, cm.Ecosystem) {
+		if evEco := NormalizeEcosystem(e.GetEcosystem()); evEco != "" && evEco != cm.Ecosystem {
 			return false
 		}
 	}
 
-	// 8. PackageMatches check
+	// 8. PackageMatches check (with PEP 503 PyPI & crates.io separator canonicalization)
 	if cm.PackageRegex != nil {
 		pkgName := e.GetPackageName()
-		if pkgName == "" || !cm.PackageRegex.MatchString(pkgName) {
+		if pkgName == "" {
+			return false
+		}
+		matched := cm.PackageRegex.MatchString(pkgName)
+		if !matched {
+			effectiveEco := NormalizeEcosystem(e.GetEcosystem())
+			if effectiveEco == "" {
+				effectiveEco = cm.Ecosystem
+			}
+			switch effectiveEco {
+			case "pypi":
+				matched = cm.PackageRegex.MatchString(NormalizePyPIName(pkgName))
+			case "cargo":
+				matched = cm.PackageRegex.MatchString(NormalizeCargoName(pkgName))
+			}
+		}
+		if !matched {
 			return false
 		}
 	}

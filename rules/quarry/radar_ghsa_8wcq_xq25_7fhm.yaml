@@ -1,0 +1,14 @@
+name: radar_ghsa_8wcq_xq25_7fhm
+version: 1.0
+description: "GHSA-8wcq-xq25-7fhm (CVE-2026-140014): Block vulnerable cookie \u2014 cookie: Private cookie nonces can repeat in processes that fork"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^cookie$"
+        vulnerable_versions: ">=0.14.0, <0.18.3 || >=0.11.3, <0.12.0"

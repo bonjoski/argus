@@ -1,0 +1,14 @@
+name: radar_ghsa_vxf9_vwp6_2w43
+version: 1.0
+description: "GHSA-vxf9-vwp6-2w43 (CVE-2026-74871): Block vulnerable openssl-encrypt \u2014 openssl-encrypt sequential XOR cancels the last key-derivation stage"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^openssl[-_.]+encrypt$"
+        vulnerable_versions: "<1.4.8"

@@ -8,13 +8,13 @@ import (
 )
 
 func TestVersion(t *testing.T) {
-	if Version != "v0.11.10" {
-		t.Errorf("expected Version to be v0.11.10, got %s", Version)
+	if Version != "v0.11.11" {
+		t.Errorf("expected Version to be v0.11.11, got %s", Version)
 	}
 
 	formatted := Formatted()
-	if !strings.Contains(formatted, "v0.11.10") {
-		t.Errorf("expected Formatted() to contain v0.11.10, got %s", formatted)
+	if !strings.Contains(formatted, "v0.11.11") {
+		t.Errorf("expected Formatted() to contain v0.11.11, got %s", formatted)
 	}
 
 	// Verify consistency with root VERSION file

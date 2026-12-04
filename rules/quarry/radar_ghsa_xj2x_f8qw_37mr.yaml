@@ -1,0 +1,14 @@
+name: radar_ghsa_xj2x_f8qw_37mr
+version: 1.0
+description: "GHSA-xj2x-f8qw-37mr: Block vulnerable bcrypt \u2014 bcrypt: Non-ASCII hash input can cause verification panic"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^bcrypt$"
+        vulnerable_versions: ">=0.19.0, <0.19.2"

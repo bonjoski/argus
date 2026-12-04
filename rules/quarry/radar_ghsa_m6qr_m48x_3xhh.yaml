@@ -1,0 +1,14 @@
+name: radar_ghsa_m6qr_m48x_3xhh
+version: 1.0
+description: "GHSA-m6qr-m48x-3xhh (CVE-2026-137198): Block vulnerable cross-spawn \u2014 cross-spawn: Argument injection on Windows via backslashes before a double quote"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^cross\\-spawn$"
+        vulnerable_versions: ">=7.0.4, <7.1.0 || =6.0.6"

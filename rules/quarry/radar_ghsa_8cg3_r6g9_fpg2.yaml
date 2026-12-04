@@ -9,5 +9,6 @@ causal_sequence:
     events:
       - layer: supply_chain
         action: package_install|resolve_package|dependency_add|pre_check
-        package_name_matches: "github\\.com/cli/cli/v2"
+        ecosystem: go
+        package_name_matches: "^github\\.com/cli/cli/v2$"
         vulnerable_versions: ">=2.10.0, <2.96.0"

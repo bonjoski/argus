@@ -64,6 +64,20 @@ func TestRadarAutoAdvisoryRules(t *testing.T) {
 			t.Fatalf("FAIL-CLOSED: radar rule %s failed parse/validation: %v", rf, err)
 		}
 		for _, r := range parsed {
+			for _, step := range r.CausalSequence {
+				for _, em := range step.Events {
+					pkgPat := em.PackageNameMatches
+					if pkgPat == "" {
+						pkgPat = em.PackageMatches
+					}
+					if pkgPat != "" && (!strings.HasPrefix(pkgPat, "^") || !strings.HasSuffix(pkgPat, "$")) {
+						t.Fatalf("FAIL-CLOSED: radar rule %q (%s) has unanchored package pattern %q (must be ^...$)", r.Name, rf, pkgPat)
+					}
+					if strings.TrimSpace(em.Ecosystem) == "" {
+						t.Fatalf("FAIL-CLOSED: radar rule %q (%s) omits ecosystem (cross-ecosystem collision risk)", r.Name, rf)
+					}
+				}
+			}
 			if err := correlator.RegisterRule(r); err != nil {
 				t.Fatalf("FAIL-CLOSED: RegisterRule(%q) from %s failed: %v", r.Name, rf, err)
 			}
@@ -93,8 +107,9 @@ func TestRadarAutoAdvisoryRules(t *testing.T) {
 					Action:    "package_install",
 					Timestamp: time.Now(),
 					Args: map[string]any{
-						"package": entry.PackageName,
-						"version": entry.VulnerableSample,
+						"ecosystem": entry.Ecosystem,
+						"package":   entry.PackageName,
+						"version":   entry.VulnerableSample,
 					},
 				}
 				alerts, err := correlator.Ingest(ev)
@@ -115,7 +130,8 @@ func TestRadarAutoAdvisoryRules(t *testing.T) {
 				Command:   entry.CommandSample,
 				Timestamp: time.Now(),
 				Args: map[string]any{
-					"package": entry.PackageName,
+					"ecosystem": entry.Ecosystem,
+					"package":   entry.PackageName,
 				},
 			}
 			alertsUnpinned, err := correlator.Ingest(evUnpinned)
@@ -133,8 +149,9 @@ func TestRadarAutoAdvisoryRules(t *testing.T) {
 				Action:    "package_install",
 				Timestamp: time.Now(),
 				Args: map[string]any{
-					"package": entry.PackageName,
-					"version": "latest",
+					"ecosystem": entry.Ecosystem,
+					"package":   entry.PackageName,
+					"version":   "latest",
 				},
 			}
 			alertsLatest, err := correlator.Ingest(evLatest)
@@ -153,8 +170,9 @@ func TestRadarAutoAdvisoryRules(t *testing.T) {
 					Action:    "package_install",
 					Timestamp: time.Now(),
 					Args: map[string]any{
-						"package": entry.PackageName,
-						"version": entry.PatchedSample,
+						"ecosystem": entry.Ecosystem,
+						"package":   entry.PackageName,
+						"version":   entry.PatchedSample,
 					},
 				}
 				alertsPatched, err := correlator.Ingest(evPatched)

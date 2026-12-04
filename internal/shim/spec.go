@@ -3,10 +3,19 @@ package shim
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"bonjoski/argus/internal/model"
 )
+
+var pep503SeparatorRe = regexp.MustCompile(`[-_.]+`)
+
+// normalizePyPIName applies PEP 503 canonicalization (lowercase + collapse [-_.]+ to '-')
+// so variant spellings (openssl_encrypt, openssl.encrypt, openssl--encrypt) map to one key.
+func normalizePyPIName(name string) string {
+	return pep503SeparatorRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
+}
 
 var forbiddenSpecPrefixes = []string{
 	"git+ssh://",
@@ -264,9 +273,10 @@ func parsePyPISpec(spec, raw string) (string, string, error) {
 		namePart = strings.TrimSpace(namePart[:bracketIdx])
 	}
 
-	if namePart == "" || strings.ContainsAny(namePart, "/\\ \t:") {
+	if namePart == "" || strings.ContainsAny(namePart, "/\\ \t:") || strings.Trim(namePart, "-_.") == "" {
 		return "", "", fmt.Errorf("invalid PyPI package name %q in spec %q", namePart, raw)
 	}
+	namePart = normalizePyPIName(namePart)
 
 	if (opFound == "==" || opFound == "===") && verPart != "" && !strings.Contains(verPart, ",") && !strings.Contains(verPart, "*") {
 		return namePart, verPart, nil

@@ -9,5 +9,6 @@ causal_sequence:
     events:
       - layer: supply_chain
         action: package_install|resolve_package|dependency_add|pre_check
-        package_name_matches: "go\\.etcd\\.io/etcd/v3"
+        ecosystem: go
+        package_name_matches: "^go\\.etcd\\.io/etcd/v3$"
         vulnerable_versions: "<3.5.32 || >=3.6.0-alpha.0, <3.6.13"

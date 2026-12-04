@@ -9,5 +9,6 @@ causal_sequence:
     events:
       - layer: supply_chain
         action: package_install|resolve_package|dependency_add|pre_check
-        package_name_matches: "fulgur"
+        ecosystem: cargo
+        package_name_matches: "^fulgur$"
         vulnerable_versions: ">=0.4.4, <0.28.0"

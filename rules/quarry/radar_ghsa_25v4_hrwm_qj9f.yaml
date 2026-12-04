@@ -1,0 +1,14 @@
+name: radar_ghsa_25v4_hrwm_qj9f
+version: 1.0
+description: "GHSA-25v4-hrwm-qj9f (CVE-2026-142595): Block vulnerable mongoose \u2014 Mongoose: 'sanitizeFilter' bypass via MongoDB internal top-level query operators such as '$_internalSchemaXor'"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^mongoose$"
+        vulnerable_versions: "<6.13.13 || >=7.0.0, <7.8.14 || >=8.0.0, <8.24.10 || >=9.0.0, <9.12.2"

@@ -1,0 +1,14 @@
+name: radar_ghsa_6ppq_9x26_5r92
+version: 1.0
+description: "GHSA-6ppq-9x26-5r92: Block vulnerable github.com/Luzifer/ots \u2014 OTS Expire override allows creation of non-expiring secrets despite configured maximum TTL"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/Luzifer/ots$"
+        vulnerable_versions: "<1.21.8"

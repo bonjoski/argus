@@ -2,6 +2,18 @@
   "schema_version": "radar-quarry-v1",
   "entries": [
     {
+      "ghsa_id": "GHSA-25v4-hrwm-qj9f",
+      "cve_id": "CVE-2026-142595",
+      "rule_name": "radar_ghsa_25v4_hrwm_qj9f",
+      "rule_file": "radar_ghsa_25v4_hrwm_qj9f.yaml",
+      "ecosystem": "npm",
+      "package_name": "mongoose",
+      "vulnerable_versions": "<6.13.13 || >=7.0.0, <7.8.14 || >=8.0.0, <8.24.10 || >=9.0.0, <9.12.2",
+      "vulnerable_sample": "6.13.12",
+      "patched_sample": "9.12.2",
+      "command_sample": "npm install mongoose"
+    },
+    {
       "ghsa_id": "GHSA-3wh4-j44w-pg92",
       "cve_id": "CVE-2026-59818",
       "rule_name": "radar_ghsa_3wh4_j44w_pg92",
@@ -24,6 +36,18 @@
       "vulnerable_sample": "11.1.0",
       "patched_sample": "11.2.0",
       "command_sample": "pip install wcmatch"
+    },
+    {
+      "ghsa_id": "GHSA-6ppq-9x26-5r92",
+      "cve_id": "",
+      "rule_name": "radar_ghsa_6ppq_9x26_5r92",
+      "rule_file": "radar_ghsa_6ppq_9x26_5r92.yaml",
+      "ecosystem": "go",
+      "package_name": "github.com/Luzifer/ots",
+      "vulnerable_versions": "<1.21.8",
+      "vulnerable_sample": "1.21.7",
+      "patched_sample": "1.21.8",
+      "command_sample": "go get github.com/Luzifer/ots"
     },
     {
       "ghsa_id": "GHSA-859w-52fx-hcm6",
@@ -50,6 +74,30 @@
       "command_sample": "go get github.com/cli/cli/v2"
     },
     {
+      "ghsa_id": "GHSA-8wcq-xq25-7fhm",
+      "cve_id": "CVE-2026-140014",
+      "rule_name": "radar_ghsa_8wcq_xq25_7fhm",
+      "rule_file": "radar_ghsa_8wcq_xq25_7fhm.yaml",
+      "ecosystem": "rust",
+      "package_name": "cookie",
+      "vulnerable_versions": ">=0.14.0, <0.18.3 || >=0.11.3, <0.12.0",
+      "vulnerable_sample": "0.14.0",
+      "patched_sample": "0.18.3",
+      "command_sample": "cargo add cookie"
+    },
+    {
+      "ghsa_id": "GHSA-92r4-rpw3-7cwm",
+      "cve_id": "",
+      "rule_name": "radar_ghsa_92r4_rpw3_7cwm",
+      "rule_file": "radar_ghsa_92r4_rpw3_7cwm.yaml",
+      "ecosystem": "go",
+      "package_name": "github.com/Luzifer/ots",
+      "vulnerable_versions": "<1.21.8",
+      "vulnerable_sample": "1.21.7",
+      "patched_sample": "1.21.8",
+      "command_sample": "go get github.com/Luzifer/ots"
+    },
+    {
       "ghsa_id": "GHSA-c4hm-4h84-2cf3",
       "cve_id": "CVE-2026-59726",
       "rule_name": "radar_ghsa_c4hm_4h84_2cf3",
@@ -74,6 +122,30 @@
       "command_sample": "npm install @waline/client"
     },
     {
+      "ghsa_id": "GHSA-m6qr-m48x-3xhh",
+      "cve_id": "CVE-2026-137198",
+      "rule_name": "radar_ghsa_m6qr_m48x_3xhh",
+      "rule_file": "radar_ghsa_m6qr_m48x_3xhh.yaml",
+      "ecosystem": "npm",
+      "package_name": "cross-spawn",
+      "vulnerable_versions": ">=7.0.4, <7.1.0 || =6.0.6",
+      "vulnerable_sample": "7.0.4",
+      "patched_sample": "7.1.0",
+      "command_sample": "npm install cross-spawn"
+    },
+    {
+      "ghsa_id": "GHSA-p9g8-wvh4-2jmx",
+      "cve_id": "CVE-2026-74870",
+      "rule_name": "radar_ghsa_p9g8_wvh4_2jmx",
+      "rule_file": "radar_ghsa_p9g8_wvh4_2jmx.yaml",
+      "ecosystem": "pip",
+      "package_name": "openssl-encrypt",
+      "vulnerable_versions": "<1.4.8",
+      "vulnerable_sample": "1.4.7",
+      "patched_sample": "1.4.8",
+      "command_sample": "pip install openssl-encrypt"
+    },
+    {
       "ghsa_id": "GHSA-vw2v-g4x7-xcqg",
       "cve_id": "CVE-2026-68539",
       "rule_name": "radar_ghsa_vw2v_g4x7_xcqg",
@@ -84,6 +156,30 @@
       "vulnerable_sample": "0.4.4",
       "patched_sample": "0.28.0",
       "command_sample": "cargo add fulgur"
+    },
+    {
+      "ghsa_id": "GHSA-vxf9-vwp6-2w43",
+      "cve_id": "CVE-2026-74871",
+      "rule_name": "radar_ghsa_vxf9_vwp6_2w43",
+      "rule_file": "radar_ghsa_vxf9_vwp6_2w43.yaml",
+      "ecosystem": "pip",
+      "package_name": "openssl-encrypt",
+      "vulnerable_versions": "<1.4.8",
+      "vulnerable_sample": "1.4.7",
+      "patched_sample": "1.4.8",
+      "command_sample": "pip install openssl-encrypt"
+    },
+    {
+      "ghsa_id": "GHSA-xj2x-f8qw-37mr",
+      "cve_id": "",
+      "rule_name": "radar_ghsa_xj2x_f8qw_37mr",
+      "rule_file": "radar_ghsa_xj2x_f8qw_37mr.yaml",
+      "ecosystem": "rust",
+      "package_name": "bcrypt",
+      "vulnerable_versions": ">=0.19.0, <0.19.2",
+      "vulnerable_sample": "0.19.0",
+      "patched_sample": "0.19.2",
+      "command_sample": "cargo add bcrypt"
     }
   ]
 }

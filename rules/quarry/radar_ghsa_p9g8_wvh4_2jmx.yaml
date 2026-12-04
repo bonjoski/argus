@@ -1,0 +1,14 @@
+name: radar_ghsa_p9g8_wvh4_2jmx
+version: 1.0
+description: "GHSA-p9g8-wvh4-2jmx (CVE-2026-74870): Block vulnerable openssl-encrypt \u2014 openssl-encrypt HSM diagnostics and debug logging expose hardware-derived data"
+severity: LOW
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^openssl[-_.]+encrypt$"
+        vulnerable_versions: "<1.4.8"

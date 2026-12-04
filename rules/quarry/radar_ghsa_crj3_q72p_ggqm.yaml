@@ -9,5 +9,6 @@ causal_sequence:
     events:
       - layer: supply_chain
         action: package_install|resolve_package|dependency_add|pre_check
-        package_name_matches: "@waline/client"
+        ecosystem: npm
+        package_name_matches: "^@waline/client$"
         vulnerable_versions: "<=3.16.2"

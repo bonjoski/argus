@@ -510,7 +510,7 @@ func (h *DefaultToolHandler) vetSinglePackage(eco model.Ecosystem, rawPkg string
 	}
 
 	// Enforce embedded Project Quarry YAML SemVer advisory rules (fail-closed on vulnerable or unpinned versions)
-	quarryAlerts, quarryErr := quarry.EvaluateEmbeddedPackageAdvisory(pkgName, pkgVer, cleanToken)
+	quarryAlerts, quarryErr := quarry.EvaluateEmbeddedPackageAdvisoryForEcosystem(string(eco), pkgName, pkgVer, cleanToken)
 	if quarryErr != nil {
 		findings = append(findings, vetFinding{
 			Code:           CodePolicyDeny,
