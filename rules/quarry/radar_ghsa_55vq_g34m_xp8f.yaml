@@ -1,0 +1,14 @@
+name: radar_ghsa_55vq_g34m_xp8f
+version: 1.0
+description: "GHSA-55vq-g34m-xp8f (CVE-2026-115581): Block vulnerable github.com/imgproxy/imgproxy/v4 \u2014 imgproxy: custom BMP loader heap buffer overflow causes remote process crash"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/imgproxy/imgproxy/v4(?:/.*)?$"
+        vulnerable_versions: ">=4.0.0, <=4.0.11"

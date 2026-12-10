@@ -83,8 +83,8 @@ and malicious binary wrappers from NPM (.tgz), Python (.tar.gz/.whl), and generi
 					NeutralizedFiles []string                    `json:"neutralized_files"`
 					OriginalSize     int64                       `json:"original_size"`
 					NeutralizedSize  int64                       `json:"neutralized_size"`
-					OriginalSHA256   string                      `json:"original_sha256"`
-					CleanSHA256      string                      `json:"clean_sha256"`
+					OriginalSHA512   string                      `json:"original_sha512"`
+					CleanSHA512      string                      `json:"clean_sha512"`
 					Quarantined      *sanitizer.QuarantineRecord `json:"quarantined,omitempty"`
 				}
 
@@ -96,8 +96,8 @@ and malicious binary wrappers from NPM (.tgz), Python (.tar.gz/.whl), and generi
 					NeutralizedFiles: res.NeutralizedFiles,
 					OriginalSize:     res.OriginalSize,
 					NeutralizedSize:  res.NeutralizedSize,
-					OriginalSHA256:   res.OriginalSHA256,
-					CleanSHA256:      res.CleanSHA256,
+					OriginalSHA512:   res.OriginalSHA512,
+					CleanSHA512:      res.CleanSHA512,
 					Quarantined:      qRec,
 				}
 				enc := json.NewEncoder(os.Stdout)
@@ -106,8 +106,8 @@ and malicious binary wrappers from NPM (.tgz), Python (.tar.gz/.whl), and generi
 			}
 
 			fmt.Printf("🛡️ Neutralized Archive Created: %s\n", targetOut)
-			fmt.Printf("   Original Size:    %d bytes (SHA256: %s)\n", res.OriginalSize, res.OriginalSHA256)
-			fmt.Printf("   Clean Size:       %d bytes (SHA256: %s)\n", res.NeutralizedSize, res.CleanSHA256)
+			fmt.Printf("   Original Size:    %d bytes (SHA512: %s)\n", res.OriginalSize, res.OriginalSHA512)
+			fmt.Printf("   Clean Size:       %d bytes (SHA512: %s)\n", res.NeutralizedSize, res.CleanSHA512)
 			if len(res.StrippedHooks) > 0 {
 				fmt.Println("\n   Stripped Lifecycle Script Hooks:")
 				for _, h := range res.StrippedHooks {

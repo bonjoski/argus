@@ -1,0 +1,14 @@
+name: radar_ghsa_8hwc_9vw4_p6q9
+version: 1.0
+description: "GHSA-8hwc-9vw4-p6q9 (CVE-2026-144411): Block vulnerable hermes-agent \u2014 Hermes Agent Messaging gateway: any allowed chat user could run host shell commands through /goal gate add"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^hermes\\-agent$"
+        vulnerable_versions: ">=0.20.1, <0.21.1"

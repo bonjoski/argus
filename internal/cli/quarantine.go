@@ -90,7 +90,11 @@ stored in ~/.argus/quarantine/.`,
 			fmt.Printf("Risk Score:       %d/100 (%s)\n", rec.RiskScore, rec.RiskLevel)
 			fmt.Printf("Quarantined At:   %s\n", rec.QuarantineTime.Format("2006-01-02 15:04:05 UTC"))
 			fmt.Printf("Raw Tarball:      %s (%d bytes)\n", rec.TarballPath, rec.TarballSize)
-			fmt.Printf("SHA256:           %s\n", rec.SHA256)
+			if rec.SHA512 != "" {
+				fmt.Printf("SHA512:           %s\n", rec.SHA512)
+			} else if rec.SHA256 != "" {
+				fmt.Printf("SHA256 (legacy):  %s\n", rec.SHA256)
+			}
 			if rec.SourceURL != "" {
 				fmt.Printf("Source URL:       %s\n", rec.SourceURL)
 			}

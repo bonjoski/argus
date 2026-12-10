@@ -13,8 +13,8 @@ func TestEmbeddedQuarryRules_EnforceAdvisoriesAtRuntime(t *testing.T) {
 		t.Fatalf("expected >= 8 embedded quarry rules, got %d", len(rules))
 	}
 	digest := EmbeddedRulesDigest()
-	if len(digest) != 64 {
-		t.Fatalf("expected 64-char SHA-256 embedded digest, got %q", digest)
+	if len(digest) != 128 {
+		t.Fatalf("expected 128-char SHA-512 embedded digest, got %q", digest)
 	}
 
 	cases := []struct {

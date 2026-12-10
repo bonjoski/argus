@@ -5,7 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -41,8 +41,10 @@ type NeutralizeResult struct {
 	NeutralizedFiles []string       `json:"neutralized_files"`
 	OriginalSize     int64          `json:"original_size"`
 	NeutralizedSize  int64          `json:"neutralized_size"`
-	OriginalSHA256   string         `json:"original_sha256"`
-	CleanSHA256      string         `json:"clean_sha256"`
+	OriginalSHA512   string         `json:"original_sha512"`
+	CleanSHA512      string         `json:"clean_sha512"`
+	OriginalSHA256   string         `json:"original_sha256,omitempty"`
+	CleanSHA256      string         `json:"clean_sha256,omitempty"`
 	Data             []byte         `json:"-"`
 }
 
@@ -96,7 +98,7 @@ func NeutralizeBytes(data []byte, filename string, opts ...Option) (*NeutralizeR
 		fn(opt)
 	}
 
-	hasher := sha256.New()
+	hasher := sha512.New()
 	hasher.Write(data)
 	origSHA := hex.EncodeToString(hasher.Sum(nil))
 
@@ -116,11 +118,11 @@ func NeutralizeBytes(data []byte, filename string, opts ...Option) (*NeutralizeR
 
 	res.OriginalSize = int64(len(data))
 	res.NeutralizedSize = int64(len(res.Data))
-	res.OriginalSHA256 = origSHA
+	res.OriginalSHA512 = origSHA
 
-	cleanHasher := sha256.New()
+	cleanHasher := sha512.New()
 	cleanHasher.Write(res.Data)
-	res.CleanSHA256 = hex.EncodeToString(cleanHasher.Sum(nil))
+	res.CleanSHA512 = hex.EncodeToString(cleanHasher.Sum(nil))
 
 	return res, nil
 }

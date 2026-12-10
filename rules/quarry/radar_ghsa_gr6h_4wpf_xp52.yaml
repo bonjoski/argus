@@ -1,0 +1,14 @@
+name: radar_ghsa_gr6h_4wpf_xp52
+version: 1.0
+description: "GHSA-gr6h-4wpf-xp52 (CVE-2026-102287): Block vulnerable apollo-router \u2014 Apollo Router: Stack overflow (DoS) in query planner via duplicate '@defer' labels"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^apollo\\-router$"
+        vulnerable_versions: ">=2.11.0, <2.16.1 || >=1.8.0, <2.10.5"

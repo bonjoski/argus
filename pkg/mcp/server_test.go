@@ -4,8 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -89,10 +88,11 @@ func TestServer_InitializePingListToolsAndNotifications(t *testing.T) {
 }
 
 func TestServer_ArgusVetAllowAndLocksmithDSSESigning(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		t.Fatalf("generate ed25519 key: %v", err)
+		t.Fatalf("generate ML-DSA-87 key: %v", err)
 	}
+	pub := priv.PublicKey()
 
 	// Spin up a mock LOCKSMITH_SOCKET UDS server implementing action: "sign_dsse".
 	// Use /tmp with short prefix to stay well under macOS's 104-byte sockaddr_un.sun_path limit.
@@ -134,7 +134,11 @@ func TestServer_ArgusVetAllowAndLocksmithDSSESigning(t *testing.T) {
 					_, _ = c.Write([]byte(`{"error":"bad pae_b64"}` + "\n"))
 					return
 				}
-				sig := ed25519.Sign(priv, pae)
+				sig, err := priv.Sign(nil, pae, nil)
+				if err != nil {
+					_, _ = c.Write([]byte(`{"error":"sign failed"}` + "\n"))
+					return
+				}
 				resp := locksmithSignResponse{
 					Status:  "GRANTED",
 					Success: true,
@@ -223,6 +227,17 @@ func TestServer_ArgusVetAllowAndLocksmithDSSESigning(t *testing.T) {
 	if stmt.Predicate.Session.SessionID != "sess_01JLOCKSMITH123456" {
 		t.Fatalf("unexpected session_id: %s", stmt.Predicate.Session.SessionID)
 	}
+	var claims map[string]any
+	if err := json.Unmarshal(stmt.Predicate.Claims, &claims); err != nil {
+		t.Fatalf("unmarshal claims: %v", err)
+	}
+	if _, hasLegacy := claims["quarry_ruleset_sha256"]; hasLegacy {
+		t.Fatalf("DRIFT: BLPR receipt still contains quarry_ruleset_sha256 claim")
+	}
+	sha512Claim, _ := claims["quarry_ruleset_sha512"].(string)
+	if len(sha512Claim) != 128 {
+		t.Fatalf("expected 128-char quarry_ruleset_sha512 claim, got len=%d (%q)", len(sha512Claim), sha512Claim)
+	}
 }
 
 func TestServer_ArgusVetManifestMaliciousPackageJSON(t *testing.T) {
@@ -272,6 +287,108 @@ func TestServer_ArgusVetManifestMaliciousPackageJSON(t *testing.T) {
 	}
 	if se.Code != CodeMaliciousAST || se.ExitCode != ExitSupplyChainBlock {
 		t.Fatalf("expected ARGUS_MALICIOUS_AST / exit 20, got code=%s exit=%d", se.Code, se.ExitCode)
+	}
+}
+
+func TestDefaultReceiptSigner_FailsClosedOnLocksmithDenialAndInvalidSig(t *testing.T) {
+	cases := []struct {
+		name string
+		resp string
+	}{
+		{"policy_denial", `{"error":"DENIED: biometric challenge required"}` + "\n"},
+		{"invalid_sig_len", `{"success":true,"keyid":"spiffe://bonjoski.local/session/sess_01JDENY1234","sig_b64":"YWJj"}` + "\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sockDir, err := os.MkdirTemp("", "argus-ls-fail-*")
+			if err != nil {
+				t.Fatalf("MkdirTemp: %v", err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+			sockPath := filepath.Join(sockDir, "locksmith.sock")
+
+			ln, err := net.Listen("unix", sockPath)
+			if err != nil {
+				t.Fatalf("listen unix: %v", err)
+			}
+			t.Cleanup(func() { _ = ln.Close() })
+
+			go func() {
+				conn, aerr := ln.Accept()
+				if aerr != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = bufio.NewReader(conn).ReadBytes('\n')
+				_, _ = conn.Write([]byte(tc.resp))
+			}()
+
+			t.Setenv("LOCKSMITH_SOCKET", sockPath)
+			signer := NewDefaultReceiptSigner()
+			_, _, mode, err := signer.SignDSSE(context.Background(), "sess_01JDENY1234", []byte("test-pae"))
+			if err == nil {
+				t.Fatalf("FAIL-OPEN: SignDSSE fell back to %q instead of failing closed on %s", mode, tc.name)
+			}
+		})
+	}
+}
+
+func TestVerifyEnvelope_RejectsExcessSignaturesAndKeyIDMismatch(t *testing.T) {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pub := priv.PublicKey()
+
+	stmt := Statement{
+		Type:          StatementTypeV1,
+		PredicateType: PredicateTypeV1,
+		Predicate: Predicate{
+			SchemaVersion: BLPRSchemaVer,
+			ReceiptID:     "rcpt_01JVERIFYTEST1234",
+			Session:       SessionLineage{SessionID: "sess_01JVERIFY123456"},
+			Producer:      Producer{Tool: "argus", Version: "v0.12.0", Stage: StageScaffold},
+			Verdict:       ReceiptVerdictAllow,
+			Proven:        true,
+		},
+	}
+	payloadBytes, _ := json.Marshal(stmt)
+	pae := PAE(DSSEPayloadType, payloadBytes)
+	sig, err := priv.Sign(nil, pae, nil)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	sigB64 := base64.StdEncoding.EncodeToString(sig)
+
+	// 1. Mismatched SPIFFE keyid vs Statement.Predicate.Session.SessionID MUST fail closed
+	mismatchEnv := &DSSEEnvelope{
+		PayloadType: DSSEPayloadType,
+		Payload:     base64.StdEncoding.EncodeToString(payloadBytes),
+		Signatures: []DSSESignature{{
+			KeyID: "spiffe://bonjoski.local/session/sess_01JOTHER999999",
+			Sig:   sigB64,
+		}},
+	}
+	if _, err := VerifyEnvelope(mismatchEnv, pub); err == nil {
+		t.Fatalf("FAIL-OPEN: VerifyEnvelope accepted mismatched keyid vs statement session_id")
+	}
+
+	// 2. Excess signatures (>maxEnvelopeSignatures) MUST fail closed before ML-DSA-87 verification loop
+	manySigs := make([]DSSESignature, maxEnvelopeSignatures+1)
+	for i := range manySigs {
+		manySigs[i] = DSSESignature{
+			KeyID: "spiffe://bonjoski.local/session/sess_01JVERIFY123456",
+			Sig:   sigB64,
+		}
+	}
+	dosEnv := &DSSEEnvelope{
+		PayloadType: DSSEPayloadType,
+		Payload:     base64.StdEncoding.EncodeToString(payloadBytes),
+		Signatures:  manySigs,
+	}
+	if _, err := VerifyEnvelope(dosEnv, pub); err == nil {
+		t.Fatalf("FAIL-OPEN: VerifyEnvelope accepted %d signatures exceeding cap %d", len(manySigs), maxEnvelopeSignatures)
 	}
 }
 

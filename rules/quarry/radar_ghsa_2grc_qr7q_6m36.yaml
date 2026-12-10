@@ -1,0 +1,14 @@
+name: radar_ghsa_2grc_qr7q_6m36
+version: 1.0
+description: "GHSA-2grc-qr7q-6m36 (CVE-2026-82401): Block vulnerable gogs.io/gogs \u2014 Gogs: Arbitrary file write via git diff --output argument injection in DiffBinary"
+severity: CRITICAL
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^gogs\\.io/gogs(?:/.*)?$"
+        vulnerable_versions: "<=0.14.3"

@@ -1,0 +1,14 @@
+name: radar_ghsa_395p_pj7r_jm42
+version: 1.0
+description: "GHSA-395p-pj7r-jm42 (CVE-2026-68538): Block vulnerable fulgur \u2014 Fulgur is vulnerable to denial of service via unbounded CSS counters() expansion"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^fulgur$"
+        vulnerable_versions: ">=0.15.0, <0.27.0"

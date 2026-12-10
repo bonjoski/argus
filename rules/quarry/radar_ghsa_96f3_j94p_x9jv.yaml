@@ -1,0 +1,14 @@
+name: radar_ghsa_96f3_j94p_x9jv
+version: 1.0
+description: "GHSA-96f3-j94p-x9jv (CVE-2026-115583): Block vulnerable github.com/imgproxy/imgproxy/v4 \u2014 imgproxy: SVG sanitizer bypass: javascript: href on anchor elements survives sanitization"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/imgproxy/imgproxy/v4(?:/.*)?$"
+        vulnerable_versions: "<=4.0.11"

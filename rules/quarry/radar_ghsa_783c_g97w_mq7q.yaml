@@ -1,0 +1,14 @@
+name: radar_ghsa_783c_g97w_mq7q
+version: 1.0
+description: "GHSA-783c-g97w-mq7q: Block vulnerable @wbce-d9/api \u2014 d9 webhook flow error responses can expose sensitive data"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^@wbce\\-d9/api$"
+        vulnerable_versions: "<12.5.11"

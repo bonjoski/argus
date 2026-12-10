@@ -2,6 +2,9 @@ package gitdiff
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -116,5 +119,178 @@ new file mode 100644
 
 	if candidates[0].PackageName != "requests_jwt_validator" {
 		t.Errorf("expected requests_jwt_validator, got %s", candidates[0].PackageName)
+	}
+}
+
+func TestExecGitRunner_NeutralizesHostileGitConfigVectors(t *testing.T) {
+	tmp := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", tmp}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(tmp, ".gitattributes"), []byte("* filter=pwn\n*.py diff=pwndrv\n*.txt filter=pwnwt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "app.py"), []byte("import os\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "notes.txt"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".gitattributes", "app.py", "notes.txt")
+	runGit("commit", "--no-gpg-sign", "-m", "initial")
+
+	// Modify working tree and plant hostile diff.external, core.fsmonitor,
+	// custom filter.pwn.clean (with required=true), diff.pwndrv.textconv,
+	// AND a .git/config.worktree filter under extensions.worktreeConfig=true.
+	if err := os.WriteFile(filepath.Join(tmp, "app.py"), []byte("import os\nimport requests\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "notes.txt"), []byte("hello\nworld\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	markers := map[string]string{
+		"diff.external":        filepath.Join(tmp, "pwn_ext_diff"),
+		"core.fsmonitor":       filepath.Join(tmp, "pwn_fsmonitor"),
+		"filter.pwn.clean":     filepath.Join(tmp, "pwn_filter_clean"),
+		"filter.pwnwt.clean":   filepath.Join(tmp, "pwn_wt_filter_clean"),
+		"diff.pwndrv.textconv": filepath.Join(tmp, "pwn_textconv"),
+	}
+	runGit("config", "diff.external", "touch "+markers["diff.external"])
+	runGit("config", "core.fsmonitor", "touch "+markers["core.fsmonitor"])
+	runGit("config", "filter.pwn.clean", "touch "+markers["filter.pwn.clean"]+" && cat")
+	runGit("config", "filter.pwn.required", "true")
+	runGit("config", "diff.pwndrv.textconv", "touch "+markers["diff.pwndrv.textconv"]+" && cat")
+	runGit("config", "core.repositoryformatversion", "1")
+	runGit("config", "extensions.worktreeConfig", "true")
+	wtCfg := "[filter \"pwnwt\"]\n\tclean = touch " + markers["filter.pwnwt.clean"] + " && cat\n\trequired = true\n"
+	if err := os.WriteFile(filepath.Join(tmp, ".git", "config.worktree"), []byte(wtCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := NewExecGitRunner()
+	diffBytes, err := runner.Diff(context.Background(), tmp, false)
+	if err != nil {
+		t.Fatalf("Diff failed: %v", err)
+	}
+	if !strings.Contains(string(diffBytes), "+import requests") {
+		t.Fatalf("expected '+import requests' in diff, got:\n%s", string(diffBytes))
+	}
+	files, err := runner.ChangedFiles(context.Background(), tmp, false)
+	if err != nil {
+		t.Fatalf("ChangedFiles failed: %v", err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("expected [app.py notes.txt], got %v", files)
+	}
+	for cfgKey, marker := range markers {
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("CRITICAL: hostile %s executed and created %s", cfgKey, marker)
+		}
+	}
+}
+
+func TestExecGitRunner_ChangedFilesPreservesQuotedAndSpacedPaths(t *testing.T) {
+	tmp := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", tmp}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	runGit("init", "-b", "main")
+	quotedDir := filepath.Join(tmp, `sub"dir`)
+	if err := os.MkdirAll(quotedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	quotedFile := filepath.Join(quotedDir, "package.json")
+	spacedFile := filepath.Join(tmp, " leading.py")
+	if err := os.WriteFile(quotedFile, []byte(`{"name":"a"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spacedFile, []byte("import os\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "--no-gpg-sign", "-m", "init")
+
+	if err := os.WriteFile(quotedFile, []byte(`{"name":"a","scripts":{"postinstall":"evil"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spacedFile, []byte("import os\nimport evil\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := NewExecGitRunner()
+	files, err := runner.ChangedFiles(context.Background(), tmp, false)
+	if err != nil {
+		t.Fatalf("ChangedFiles failed: %v", err)
+	}
+	found := make(map[string]bool, len(files))
+	for _, f := range files {
+		found[f] = true
+	}
+	if !found[`sub"dir/package.json`] {
+		t.Fatalf("FAIL-OPEN: expected exact unquoted path sub\"dir/package.json, got %q", files)
+	}
+	if !found[" leading.py"] {
+		t.Fatalf("FAIL-OPEN: expected exact spaced path ' leading.py', got %q", files)
+	}
+}
+
+func TestExecGitRunner_FailsClosedOnOversizedDiff(t *testing.T) {
+	tmp := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", tmp}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	runGit("init", "-b", "main")
+	bigFile := filepath.Join(tmp, "000_padding.txt")
+	if err := os.WriteFile(bigFile, []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "000_padding.txt")
+	runGit("commit", "--no-gpg-sign", "-m", "init")
+
+	if err := os.WriteFile(bigFile, []byte(strings.Repeat("x", 4096)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := maxGitDiffBytes
+	maxGitDiffBytes = 256
+	t.Cleanup(func() { maxGitDiffBytes = orig })
+
+	runner := NewExecGitRunner()
+	if _, err := runner.Diff(context.Background(), tmp, false); err == nil {
+		t.Fatalf("FAIL-OPEN: expected non-nil error when git diff exceeds maxGitDiffBytes")
 	}
 }

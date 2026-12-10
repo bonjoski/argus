@@ -264,7 +264,7 @@ func (h *DefaultToolHandler) HandleVet(ctx context.Context, rawArgs json.RawMess
 	if strings.TrimSpace(args.Command) != "" {
 		subjects = append(subjects, Subject{
 			Name:   "command",
-			Digest: map[string]string{"sha256": sha256Hex([]byte(args.Command))},
+			Digest: map[string]string{"sha512": sha512Hex([]byte(args.Command))},
 		})
 		cmdFindings, cmdPkgs := h.vetCommand(args.Command)
 		findings = append(findings, cmdFindings...)
@@ -325,7 +325,7 @@ func (h *DefaultToolHandler) HandleVet(ctx context.Context, rawArgs json.RawMess
 			"slopsquats_blocked":    slopsquatBlocks,
 			"ast_findings":          astFindingCount,
 			"strict":                strict,
-			"quarry_ruleset_sha256": quarryRulesetDigest(),
+			"quarry_ruleset_sha512": quarryRulesetDigest(),
 		}
 		var err error
 		emitted, err = EmitBLPRReceipt(ctx, h.signer, ReceiptParams{
@@ -646,7 +646,7 @@ func (h *DefaultToolHandler) vetManifest(workspace, manifestPath string) (*Subje
 
 	subj := &Subject{
 		Name:   filepath.ToSlash(relPath),
-		Digest: map[string]string{"sha256": sha256Hex(content)},
+		Digest: map[string]string{"sha512": sha512Hex(content)},
 	}
 
 	var findings []vetFinding

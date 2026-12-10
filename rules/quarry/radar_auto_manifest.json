@@ -14,6 +14,30 @@
       "command_sample": "npm install mongoose"
     },
     {
+      "ghsa_id": "GHSA-2grc-qr7q-6m36",
+      "cve_id": "CVE-2026-82401",
+      "rule_name": "radar_ghsa_2grc_qr7q_6m36",
+      "rule_file": "radar_ghsa_2grc_qr7q_6m36.yaml",
+      "ecosystem": "go",
+      "package_name": "gogs.io/gogs",
+      "vulnerable_versions": "<=0.14.3",
+      "vulnerable_sample": "0.14.3",
+      "patched_sample": "0.14.4",
+      "command_sample": "go get gogs.io/gogs"
+    },
+    {
+      "ghsa_id": "GHSA-395p-pj7r-jm42",
+      "cve_id": "CVE-2026-68538",
+      "rule_name": "radar_ghsa_395p_pj7r_jm42",
+      "rule_file": "radar_ghsa_395p_pj7r_jm42.yaml",
+      "ecosystem": "cargo",
+      "package_name": "fulgur",
+      "vulnerable_versions": ">=0.15.0, <0.27.0",
+      "vulnerable_sample": "0.15.0",
+      "patched_sample": "0.27.0",
+      "command_sample": "cargo add fulgur"
+    },
+    {
       "ghsa_id": "GHSA-3wh4-j44w-pg92",
       "cve_id": "CVE-2026-59818",
       "rule_name": "radar_ghsa_3wh4_j44w_pg92",
@@ -24,6 +48,18 @@
       "vulnerable_sample": "3.5.31",
       "patched_sample": "3.6.13",
       "command_sample": "go get go.etcd.io/etcd/v3"
+    },
+    {
+      "ghsa_id": "GHSA-4x64-245j-54h4",
+      "cve_id": "CVE-2026-141401",
+      "rule_name": "radar_ghsa_4x64_245j_54h4",
+      "rule_file": "radar_ghsa_4x64_245j_54h4.yaml",
+      "ecosystem": "npm",
+      "package_name": "css-what",
+      "vulnerable_versions": ">=3.0.0, <8.1.0",
+      "vulnerable_sample": "3.0.0",
+      "patched_sample": "8.1.0",
+      "command_sample": "npm install css-what"
     },
     {
       "ghsa_id": "GHSA-53pm-wgxf-c6qf",
@@ -38,6 +74,18 @@
       "command_sample": "pip install wcmatch"
     },
     {
+      "ghsa_id": "GHSA-55vq-g34m-xp8f",
+      "cve_id": "CVE-2026-115581",
+      "rule_name": "radar_ghsa_55vq_g34m_xp8f",
+      "rule_file": "radar_ghsa_55vq_g34m_xp8f.yaml",
+      "ecosystem": "go",
+      "package_name": "github.com/imgproxy/imgproxy/v4",
+      "vulnerable_versions": ">=4.0.0, <=4.0.11",
+      "vulnerable_sample": "4.0.0",
+      "patched_sample": "4.0.12",
+      "command_sample": "go get github.com/imgproxy/imgproxy/v4"
+    },
+    {
       "ghsa_id": "GHSA-6ppq-9x26-5r92",
       "cve_id": "",
       "rule_name": "radar_ghsa_6ppq_9x26_5r92",
@@ -48,6 +96,18 @@
       "vulnerable_sample": "1.21.7",
       "patched_sample": "1.21.8",
       "command_sample": "go get github.com/Luzifer/ots"
+    },
+    {
+      "ghsa_id": "GHSA-783c-g97w-mq7q",
+      "cve_id": "",
+      "rule_name": "radar_ghsa_783c_g97w_mq7q",
+      "rule_file": "radar_ghsa_783c_g97w_mq7q.yaml",
+      "ecosystem": "npm",
+      "package_name": "@wbce-d9/api",
+      "vulnerable_versions": "<12.5.11",
+      "vulnerable_sample": "12.5.10",
+      "patched_sample": "12.5.11",
+      "command_sample": "npm install @wbce-d9/api"
     },
     {
       "ghsa_id": "GHSA-859w-52fx-hcm6",
@@ -74,6 +134,18 @@
       "command_sample": "go get github.com/cli/cli/v2"
     },
     {
+      "ghsa_id": "GHSA-8hwc-9vw4-p6q9",
+      "cve_id": "CVE-2026-144411",
+      "rule_name": "radar_ghsa_8hwc_9vw4_p6q9",
+      "rule_file": "radar_ghsa_8hwc_9vw4_p6q9.yaml",
+      "ecosystem": "pypi",
+      "package_name": "hermes-agent",
+      "vulnerable_versions": ">=0.20.1, <0.21.1",
+      "vulnerable_sample": "0.20.1",
+      "patched_sample": "0.21.1",
+      "command_sample": "pip install hermes-agent"
+    },
+    {
       "ghsa_id": "GHSA-8wcq-xq25-7fhm",
       "cve_id": "CVE-2026-140014",
       "rule_name": "radar_ghsa_8wcq_xq25_7fhm",
@@ -86,6 +158,18 @@
       "command_sample": "cargo add cookie"
     },
     {
+      "ghsa_id": "GHSA-9239-v992-p74f",
+      "cve_id": "CVE-2026-140229",
+      "rule_name": "radar_ghsa_9239_v992_p74f",
+      "rule_file": "radar_ghsa_9239_v992_p74f.yaml",
+      "ecosystem": "npm",
+      "package_name": "tar",
+      "vulnerable_versions": "<8.0.0",
+      "vulnerable_sample": "7.9.9",
+      "patched_sample": "8.0.0",
+      "command_sample": "npm install tar"
+    },
+    {
       "ghsa_id": "GHSA-92r4-rpw3-7cwm",
       "cve_id": "",
       "rule_name": "radar_ghsa_92r4_rpw3_7cwm",
@@ -96,6 +180,18 @@
       "vulnerable_sample": "1.21.7",
       "patched_sample": "1.21.8",
       "command_sample": "go get github.com/Luzifer/ots"
+    },
+    {
+      "ghsa_id": "GHSA-96f3-j94p-x9jv",
+      "cve_id": "CVE-2026-115583",
+      "rule_name": "radar_ghsa_96f3_j94p_x9jv",
+      "rule_file": "radar_ghsa_96f3_j94p_x9jv.yaml",
+      "ecosystem": "go",
+      "package_name": "github.com/imgproxy/imgproxy/v4",
+      "vulnerable_versions": "<=4.0.11",
+      "vulnerable_sample": "4.0.11",
+      "patched_sample": "4.0.12",
+      "command_sample": "go get github.com/imgproxy/imgproxy/v4"
     },
     {
       "ghsa_id": "GHSA-c4hm-4h84-2cf3",
@@ -122,6 +218,54 @@
       "command_sample": "npm install @waline/client"
     },
     {
+      "ghsa_id": "GHSA-fc57-wfhg-7c2w",
+      "cve_id": "CVE-2026-144412",
+      "rule_name": "radar_ghsa_fc57_wfhg_7c2w",
+      "rule_file": "radar_ghsa_fc57_wfhg_7c2w.yaml",
+      "ecosystem": "cargo",
+      "package_name": "gotatun",
+      "vulnerable_versions": "<=0.9.2",
+      "vulnerable_sample": "0.9.2",
+      "patched_sample": "0.10.0",
+      "command_sample": "cargo add gotatun"
+    },
+    {
+      "ghsa_id": "GHSA-gr6h-4wpf-xp52",
+      "cve_id": "CVE-2026-102287",
+      "rule_name": "radar_ghsa_gr6h_4wpf_xp52",
+      "rule_file": "radar_ghsa_gr6h_4wpf_xp52.yaml",
+      "ecosystem": "cargo",
+      "package_name": "apollo-router",
+      "vulnerable_versions": ">=2.11.0, <2.16.1 || >=1.8.0, <2.10.5",
+      "vulnerable_sample": "2.11.0",
+      "patched_sample": "2.16.1",
+      "command_sample": "cargo add apollo-router"
+    },
+    {
+      "ghsa_id": "GHSA-jjv7-h974-mjch",
+      "cve_id": "CVE-2026-145366",
+      "rule_name": "radar_ghsa_jjv7_h974_mjch",
+      "rule_file": "radar_ghsa_jjv7_h974_mjch.yaml",
+      "ecosystem": "go",
+      "package_name": "istio.io/istio",
+      "vulnerable_versions": ">=0.0.0-20260112152740-3af7534ca9a9, <0.0.0-20261202212950-4c5fb90c6cb8",
+      "vulnerable_sample": "0.0.0-20260112152740-3af7534ca9a9",
+      "patched_sample": "0.0.0-20261202212950-4c5fb90c6cb8",
+      "command_sample": "go get istio.io/istio"
+    },
+    {
+      "ghsa_id": "GHSA-m5q4-q9rr-m3vr",
+      "cve_id": "CVE-2026-102285",
+      "rule_name": "radar_ghsa_m5q4_q9rr_m3vr",
+      "rule_file": "radar_ghsa_m5q4_q9rr_m3vr.yaml",
+      "ecosystem": "cargo",
+      "package_name": "apollo-router",
+      "vulnerable_versions": ">=2.11.0, <2.16.1 || >=2.0.0, <2.10.5",
+      "vulnerable_sample": "2.11.0",
+      "patched_sample": "2.16.1",
+      "command_sample": "cargo add apollo-router"
+    },
+    {
       "ghsa_id": "GHSA-m6qr-m48x-3xhh",
       "cve_id": "CVE-2026-137198",
       "rule_name": "radar_ghsa_m6qr_m48x_3xhh",
@@ -134,6 +278,54 @@
       "command_sample": "npm install cross-spawn"
     },
     {
+      "ghsa_id": "GHSA-mp7h-j8pr-w35w",
+      "cve_id": "CVE-2026-144409",
+      "rule_name": "radar_ghsa_mp7h_j8pr_w35w_npm_ue_i18n_core_cbb44646",
+      "rule_file": "radar_ghsa_mp7h_j8pr_w35w_npm_ue_i18n_core_cbb44646.yaml",
+      "ecosystem": "npm",
+      "package_name": "@intlify/vue-i18n-core",
+      "vulnerable_versions": ">=9.2.0-alpha.7, <=11.4.13 || >=12.0.0-alpha.1, <=12.0.0-alpha.4",
+      "vulnerable_sample": "9.2.0-alpha.7",
+      "patched_sample": "12.0.0-alpha.5",
+      "command_sample": "npm install @intlify/vue-i18n-core"
+    },
+    {
+      "ghsa_id": "GHSA-mp7h-j8pr-w35w",
+      "cve_id": "CVE-2026-144409",
+      "rule_name": "radar_ghsa_mp7h_j8pr_w35w_npm_ite_vue_i18n_c1118c0a",
+      "rule_file": "radar_ghsa_mp7h_j8pr_w35w_npm_ite_vue_i18n_c1118c0a.yaml",
+      "ecosystem": "npm",
+      "package_name": "petite-vue-i18n",
+      "vulnerable_versions": ">=9.2.0-alpha.7, <=11.4.13 || >=12.0.0-alpha.1, <=12.0.0-alpha.4",
+      "vulnerable_sample": "9.2.0-alpha.7",
+      "patched_sample": "12.0.0-alpha.5",
+      "command_sample": "npm install petite-vue-i18n"
+    },
+    {
+      "ghsa_id": "GHSA-mp7h-j8pr-w35w",
+      "cve_id": "CVE-2026-144409",
+      "rule_name": "radar_ghsa_mp7h_j8pr_w35w_npm_vue_i18n_abcc9f9f",
+      "rule_file": "radar_ghsa_mp7h_j8pr_w35w_npm_vue_i18n_abcc9f9f.yaml",
+      "ecosystem": "npm",
+      "package_name": "vue-i18n",
+      "vulnerable_versions": ">=7.0.0, <9.0.0 || >=9.0.0, <=11.4.13 || >=12.0.0-alpha.1, <=12.0.0-alpha.4",
+      "vulnerable_sample": "7.0.0",
+      "patched_sample": "12.0.0-alpha.5",
+      "command_sample": "npm install vue-i18n"
+    },
+    {
+      "ghsa_id": "GHSA-mp7h-j8pr-w35w",
+      "cve_id": "CVE-2026-144409",
+      "rule_name": "radar_ghsa_mp7h_j8pr_w35w_npm__i18n_bridge_017506ba",
+      "rule_file": "radar_ghsa_mp7h_j8pr_w35w_npm__i18n_bridge_017506ba.yaml",
+      "ecosystem": "npm",
+      "package_name": "vue-i18n-bridge",
+      "vulnerable_versions": "<=10.0.0-alpha.1",
+      "vulnerable_sample": "10.0.0-alpha.1",
+      "patched_sample": "",
+      "command_sample": "npm install vue-i18n-bridge"
+    },
+    {
       "ghsa_id": "GHSA-p9g8-wvh4-2jmx",
       "cve_id": "CVE-2026-74870",
       "rule_name": "radar_ghsa_p9g8_wvh4_2jmx",
@@ -144,6 +336,18 @@
       "vulnerable_sample": "1.4.7",
       "patched_sample": "1.4.8",
       "command_sample": "pip install openssl-encrypt"
+    },
+    {
+      "ghsa_id": "GHSA-vmv4-587g-282m",
+      "cve_id": "CVE-2026-140117",
+      "rule_name": "radar_ghsa_vmv4_587g_282m",
+      "rule_file": "radar_ghsa_vmv4_587g_282m.yaml",
+      "ecosystem": "pypi",
+      "package_name": "open-webui",
+      "vulnerable_versions": ">=0.1.124, <0.12.0",
+      "vulnerable_sample": "0.1.124",
+      "patched_sample": "0.12.0",
+      "command_sample": "pip install open-webui"
     },
     {
       "ghsa_id": "GHSA-vw2v-g4x7-xcqg",

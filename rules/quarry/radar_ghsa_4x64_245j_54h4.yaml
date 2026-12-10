@@ -1,0 +1,14 @@
+name: radar_ghsa_4x64_245j_54h4
+version: 1.0
+description: "GHSA-4x64-245j-54h4 (CVE-2026-141401): Block vulnerable css-what \u2014 css-what accepts and re-emits raw CSS structural delimiters in selectors (scope-escape / CSS injection in consumers)"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^css\\-what$"
+        vulnerable_versions: ">=3.0.0, <8.1.0"

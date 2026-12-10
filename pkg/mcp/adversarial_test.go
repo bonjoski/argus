@@ -20,7 +20,7 @@ var (
 	reSchemaReceiptID  = regexp.MustCompile(`^rcpt_[0-9A-Za-z]+$`)
 	reSchemaSessionID  = regexp.MustCompile(`^sess_[0-9A-Za-z]+$`)
 	reSchemaKeyID      = regexp.MustCompile(`^spiffe://bonjoski\.local/session/sess_[0-9A-Za-z]+$`)
-	reSchemaSHA256     = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	reSchemaSHA512     = regexp.MustCompile(`^[a-f0-9]{128}$`)
 	reSchemaWorktreeSH = regexp.MustCompile(`^[a-f0-9]{7,64}$`)
 	reAllowlistedPkg   = regexp.MustCompile(`^[a-zA-Z0-9@._/-]+$`)
 )
@@ -166,8 +166,8 @@ func validateBLPRv1Schema(t *testing.T, rawEnv []byte) Statement {
 		t.Errorf("subject must have minItems 1")
 	}
 	for _, s := range stmt.Subject {
-		if !reSchemaSHA256.MatchString(s.Digest["sha256"]) {
-			t.Errorf("subject %q sha256 %q invalid", s.Name, s.Digest["sha256"])
+		if !reSchemaSHA512.MatchString(s.Digest["sha512"]) {
+			t.Errorf("subject %q sha512 %q invalid", s.Name, s.Digest["sha512"])
 		}
 	}
 	if stmt.Predicate.SchemaVersion != "1.0.0" {

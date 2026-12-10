@@ -1,7 +1,7 @@
 package sanitizer
 
 import (
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -30,7 +30,8 @@ type QuarantineRecord struct {
 	TarballPath    string          `json:"tarball_path"`
 	MetadataPath   string          `json:"metadata_path"`
 	TarballSize    int64           `json:"tarball_size"`
-	SHA256         string          `json:"sha256"`
+	SHA512         string          `json:"sha512"`
+	SHA256         string          `json:"sha256,omitempty"`
 }
 
 // QuarantineStore manages the persistence, listing, inspection, and purging of quarantined archives.
@@ -109,9 +110,9 @@ func (s *QuarantineStore) Quarantine(
 	tarballPath := filepath.Join(ecoDir, fileBase+".tar.gz")
 	metaPath := filepath.Join(ecoDir, fileBase+".meta.json")
 
-	hasher := sha256.New()
+	hasher := sha512.New()
 	hasher.Write(tarballBytes)
-	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
+	sha512Hex := hex.EncodeToString(hasher.Sum(nil))
 
 	var riskScore int
 	var riskLevel model.RiskLevel = model.RiskLevelCritical
@@ -150,7 +151,7 @@ func (s *QuarantineStore) Quarantine(
 		TarballPath:    tarballPath,
 		MetadataPath:   metaPath,
 		TarballSize:    int64(len(tarballBytes)),
-		SHA256:         sha256Hex,
+		SHA512:         sha512Hex,
 	}
 
 	// Write raw tarball
@@ -234,7 +235,7 @@ func (s *QuarantineStore) Inspect(idOrPkg string) (*QuarantineRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	records, err := s.List()
+	records, err := s.listInternal()
 	if err != nil {
 		return nil, err
 	}

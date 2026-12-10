@@ -3,9 +3,9 @@ package mcp
 import (
 	"bufio"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -116,31 +116,47 @@ func PAE(payloadType string, payload []byte) []byte {
 	return out
 }
 
-// VerifyEnvelope verifies a BLPR-v1 DSSE envelope signature and decodes its in-toto Statement v1.
-func VerifyEnvelope(env *DSSEEnvelope, pub ed25519.PublicKey) (*Statement, error) {
+const (
+	mldsa87SigSize        = 4627
+	maxEnvelopeSignatures = 8
+)
+
+var errLocksmithDialUnreachable = errors.New("locksmith socket unreachable")
+
+// VerifyEnvelope verifies a BLPR-v2 ML-DSA-87 DSSE envelope signature and decodes its in-toto Statement v1.
+func VerifyEnvelope(env *DSSEEnvelope, pub *mldsa.PublicKey) (*Statement, error) {
 	if env == nil || env.PayloadType != DSSEPayloadType || len(env.Signatures) == 0 {
 		return nil, errors.New("invalid or unsigned DSSE receipt envelope")
+	}
+	if len(env.Signatures) > maxEnvelopeSignatures {
+		return nil, fmt.Errorf("too many DSSE signatures (%d > %d)", len(env.Signatures), maxEnvelopeSignatures)
+	}
+	if pub == nil {
+		return nil, errors.New("nil ML-DSA-87 public key")
+	}
+	if pub.Parameters() != mldsa.MLDSA87() {
+		return nil, fmt.Errorf("unsupported ML-DSA parameter set %v (CNSA 2.0 requires ML-DSA-87)", pub.Parameters())
 	}
 	raw, err := base64.StdEncoding.DecodeString(env.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("decode payload: %w", err)
 	}
 	pae := PAE(env.PayloadType, raw)
-	verified := false
+	verifiedKeyID := ""
 	for _, s := range env.Signatures {
 		if !spiffeKeyIDRe.MatchString(s.KeyID) {
 			continue
 		}
 		sigBytes, err := base64.StdEncoding.DecodeString(s.Sig)
-		if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		if err != nil || len(sigBytes) != mldsa87SigSize {
 			continue
 		}
-		if ed25519.Verify(pub, pae, sigBytes) {
-			verified = true
+		if err := mldsa.Verify(pub, pae, sigBytes, nil); err == nil {
+			verifiedKeyID = s.KeyID
 			break
 		}
 	}
-	if !verified {
+	if verifiedKeyID == "" {
 		return nil, errors.New("DSSE signature verification failed")
 	}
 	var stmt Statement
@@ -149,6 +165,16 @@ func VerifyEnvelope(env *DSSEEnvelope, pub ed25519.PublicKey) (*Statement, error
 	}
 	if stmt.Type != StatementTypeV1 || stmt.PredicateType != PredicateTypeV1 {
 		return nil, errors.New("unexpected in-toto statement or predicate type")
+	}
+	if !receiptIDRe.MatchString(stmt.Predicate.ReceiptID) {
+		return nil, fmt.Errorf("invalid receipt_id %q in DSSE statement", stmt.Predicate.ReceiptID)
+	}
+	if !sessionIDRe.MatchString(stmt.Predicate.Session.SessionID) {
+		return nil, fmt.Errorf("invalid session_id %q in DSSE statement", stmt.Predicate.Session.SessionID)
+	}
+	expectedKeyID := "spiffe://bonjoski.local/session/" + stmt.Predicate.Session.SessionID
+	if verifiedKeyID != expectedKeyID {
+		return nil, fmt.Errorf("DSSE signature keyid %q does not match statement session %q", verifiedKeyID, expectedKeyID)
 	}
 	return &stmt, nil
 }
@@ -176,12 +202,12 @@ type locksmithSignResponse struct {
 }
 
 // DefaultReceiptSigner attempts Locksmith UDS signing (LOCKSMITH_SOCKET / LOCKSMITH_SOCK)
-// using action "sign_dsse", and falls back to a per-process ephemeral Ed25519 signer when
+// using action "sign_dsse", and falls back to a per-process ephemeral ML-DSA-87 signer when
 // no Locksmith socket is active on the workstation.
 type DefaultReceiptSigner struct {
 	mu      sync.Mutex
-	ephPub  ed25519.PublicKey
-	ephPriv ed25519.PrivateKey
+	ephPub  *mldsa.PublicKey
+	ephPriv *mldsa.PrivateKey
 }
 
 // NewDefaultReceiptSigner creates a signer with lazy ephemeral fallback key generation.
@@ -189,21 +215,21 @@ func NewDefaultReceiptSigner() *DefaultReceiptSigner {
 	return &DefaultReceiptSigner{}
 }
 
-// EphemeralPublicKey returns the process ephemeral public key (for local verification/tests).
-func (d *DefaultReceiptSigner) EphemeralPublicKey() ed25519.PublicKey {
+// EphemeralPublicKey returns the process ephemeral ML-DSA-87 public key (for local verification/tests).
+func (d *DefaultReceiptSigner) EphemeralPublicKey() *mldsa.PublicKey {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.ephPub == nil {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 		if err == nil {
-			d.ephPub = pub
+			d.ephPub = priv.PublicKey()
 			d.ephPriv = priv
 		}
 	}
 	return d.ephPub
 }
 
-// SignDSSE signs pae via LOCKSMITH_SOCKET if configured, otherwise via ephemeral Ed25519 key.
+// SignDSSE signs pae via LOCKSMITH_SOCKET if configured, otherwise via ephemeral ML-DSA-87 key.
 func (d *DefaultReceiptSigner) SignDSSE(ctx context.Context, sessionID string, pae []byte) (string, []byte, string, error) {
 	sockPath := strings.TrimSpace(os.Getenv("LOCKSMITH_SOCKET"))
 	if sockPath == "" {
@@ -220,24 +246,37 @@ func (d *DefaultReceiptSigner) SignDSSE(ctx context.Context, sessionID string, p
 			if err == nil {
 				return keyID, sig, "locksmith_session", nil
 			}
+			// Fail closed on any post-connect Locksmith error (peer UID mismatch,
+			// policy denial/biometric challenge, invalid ML-DSA-87 sig length, bad keyid),
+			// or on dial unreachability when signed receipts are strictly required.
+			if !errors.Is(err, errLocksmithDialUnreachable) || os.Getenv("ARGUS_REQUIRE_SIGNED_RECEIPTS") == "1" {
+				return "", nil, "", fmt.Errorf("locksmith sign_dsse failed closed: %w", err)
+			}
+		} else if os.Getenv("ARGUS_REQUIRE_SIGNED_RECEIPTS") == "1" {
+			return "", nil, "", fmt.Errorf("required locksmith socket %s unavailable: %w", sockPath, lerr)
 		}
+	} else if os.Getenv("ARGUS_REQUIRE_SIGNED_RECEIPTS") == "1" {
+		return "", nil, "", errors.New("LOCKSMITH_SOCKET is required when ARGUS_REQUIRE_SIGNED_RECEIPTS=1")
 	}
 
 	d.mu.Lock()
 	if d.ephPriv == nil {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 		if err != nil {
 			d.mu.Unlock()
-			return "", nil, "", fmt.Errorf("generate ephemeral signing key: %w", err)
+			return "", nil, "", fmt.Errorf("generate ephemeral ML-DSA-87 signing key: %w", err)
 		}
-		d.ephPub = pub
+		d.ephPub = priv.PublicKey()
 		d.ephPriv = priv
 	}
 	priv := d.ephPriv
 	d.mu.Unlock()
 
 	keyID := "spiffe://bonjoski.local/session/" + sessionID
-	sig := ed25519.Sign(priv, pae)
+	sig, err := priv.Sign(nil, pae, nil)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("sign DSSE receipt with ML-DSA-87: %w", err)
+	}
 	return keyID, sig, "ephemeral_local", nil
 }
 
@@ -248,7 +287,7 @@ func signViaLocksmithUDS(ctx context.Context, sockPath, sessionID string, pae []
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(dialCtx, "unix", sockPath)
 	if err != nil {
-		return "", nil, fmt.Errorf("dial locksmith socket: %w", err)
+		return "", nil, fmt.Errorf("%w: %v", errLocksmithDialUnreachable, err)
 	}
 	defer conn.Close()
 
@@ -298,8 +337,8 @@ func signViaLocksmithUDS(ctx context.Context, sockPath, sessionID string, pae []
 		return "", nil, errors.New("locksmith sign_dsse returned empty signature")
 	}
 	sigBytes, err := base64.StdEncoding.DecodeString(sigField)
-	if err != nil || len(sigBytes) != ed25519.SignatureSize {
-		return "", nil, errors.New("locksmith sign_dsse returned invalid Ed25519 signature")
+	if err != nil || len(sigBytes) != mldsa87SigSize {
+		return "", nil, errors.New("locksmith sign_dsse returned invalid ML-DSA-87 signature")
 	}
 
 	keyID := resp.KeyID
@@ -359,10 +398,10 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 
 	subjects := params.Subjects
 	if len(subjects) == 0 {
-		zeroHash := sha256Hex([]byte("argus_vet"))
+		zeroHash := sha512Hex([]byte("argus_vet"))
 		subjects = []Subject{{
 			Name:   "argus_vet",
-			Digest: map[string]string{"sha256": zeroHash},
+			Digest: map[string]string{"sha512": zeroHash},
 		}}
 	}
 
@@ -642,7 +681,7 @@ func generatePrefixedID(prefix string) string {
 	return prefix + strings.ToUpper(hex.EncodeToString(b[:]))
 }
 
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
+func sha512Hex(data []byte) string {
+	sum := sha512.Sum512(data)
 	return hex.EncodeToString(sum[:])
 }

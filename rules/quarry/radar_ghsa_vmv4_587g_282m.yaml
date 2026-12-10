@@ -1,0 +1,14 @@
+name: radar_ghsa_vmv4_587g_282m
+version: 1.0
+description: "GHSA-vmv4-587g-282m (CVE-2026-140117): Block vulnerable open-webui \u2014 Open WebUI: Attacker-chosen notes and prompts created in a signed-in user's account via a crafted link"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^open\\-webui$"
+        vulnerable_versions: ">=0.1.124, <0.12.0"

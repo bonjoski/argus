@@ -1,0 +1,14 @@
+name: radar_ghsa_9239_v992_p74f
+version: 1.0
+description: "GHSA-9239-v992-p74f (CVE-2026-140229): Block vulnerable tar \u2014 node-tar: Denial of service via unbounded memory allocation bypassing maxDecompressionRatio"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^tar$"
+        vulnerable_versions: "<8.0.0"

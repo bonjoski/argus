@@ -88,7 +88,7 @@ func TestQuarantineStore_BasicLifecycle(t *testing.T) {
 	if err := json.Unmarshal(metaBytes, &loadedMeta); err != nil {
 		t.Fatalf("failed to parse metadata JSON: %v", err)
 	}
-	if loadedMeta.Package != "@evil/dropper" || loadedMeta.SHA256 != rec.SHA256 {
+	if loadedMeta.Package != "@evil/dropper" || loadedMeta.SHA512 != rec.SHA512 || len(loadedMeta.SHA512) != 128 {
 		t.Errorf("loaded meta mismatch: %+v", loadedMeta)
 	}
 
@@ -216,6 +216,7 @@ func TestQuarantineStore_ConcurrentAccess(t *testing.T) {
 				t.Errorf("worker %d quarantine failed: %v", id, err)
 			}
 			_, _ = store.List()
+			_, _ = store.Inspect(pkgName)
 		}(i)
 	}
 

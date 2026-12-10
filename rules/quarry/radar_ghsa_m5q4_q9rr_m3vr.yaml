@@ -1,0 +1,14 @@
+name: radar_ghsa_m5q4_q9rr_m3vr
+version: 1.0
+description: "GHSA-m5q4-q9rr-m3vr (CVE-2026-102285): Block vulnerable apollo-router \u2014 Apollo Router Demand Control Vulnerable to Cost-Limit Bypass via Negative and Oversized List Sizes"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^apollo\\-router$"
+        vulnerable_versions: ">=2.11.0, <2.16.1 || >=2.0.0, <2.10.5"

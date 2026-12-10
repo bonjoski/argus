@@ -1,0 +1,14 @@
+name: radar_ghsa_jjv7_h974_mjch
+version: 1.0
+description: "GHSA-jjv7-h974-mjch (CVE-2026-145366): Block vulnerable istio.io/istio \u2014 Istio: Workload identity impersonation via a mis-encoded SAN when using an external certificate signer"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^istio\\.io/istio(?:/.*)?$"
+        vulnerable_versions: ">=0.0.0-20260112152740-3af7534ca9a9, <0.0.0-20261202212950-4c5fb90c6cb8"

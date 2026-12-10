@@ -1,0 +1,14 @@
+name: radar_ghsa_fc57_wfhg_7c2w
+version: 1.0
+description: "GHSA-fc57-wfhg-7c2w (CVE-2026-144412): Block vulnerable gotatun \u2014 GotaTun: Oversized UDP datagram can stop default Windows Device reception"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^gotatun$"
+        vulnerable_versions: "<=0.9.2"

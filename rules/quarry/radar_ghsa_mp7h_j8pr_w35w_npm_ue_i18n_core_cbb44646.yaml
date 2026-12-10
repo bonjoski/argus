@@ -1,0 +1,14 @@
+name: radar_ghsa_mp7h_j8pr_w35w_npm_ue_i18n_core_cbb44646
+version: 1.0
+description: "GHSA-mp7h-j8pr-w35w (CVE-2026-144409): Block vulnerable @intlify/vue-i18n-core \u2014 Vue I18n: Prototype Pollution via the 'locale' argument of 'mergeLocaleMessage', 'mergeDateTimeFormat' and 'mergeNumberFormat'"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^@intlify/vue\\-i18n\\-core$"
+        vulnerable_versions: ">=9.2.0-alpha.7, <=11.4.13 || >=12.0.0-alpha.1, <=12.0.0-alpha.4"

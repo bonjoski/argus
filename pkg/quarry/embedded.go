@@ -1,7 +1,7 @@
 package quarry
 
 import (
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
@@ -72,7 +72,7 @@ func initEmbeddedCompiledRules() {
 		}
 		sort.Strings(names)
 
-		h := sha256.New()
+		h := sha512.New()
 		var compiled []*CompiledRule
 		for _, name := range names {
 			data, rErr := fs.ReadFile(rules.QuarryYAMLFS, "quarry/"+name)
@@ -104,7 +104,7 @@ func initEmbeddedCompiledRules() {
 	})
 }
 
-// EmbeddedRulesDigest returns the deterministic SHA-256 hex digest of all embedded Quarry YAML rules.
+// EmbeddedRulesDigest returns the deterministic SHA-512 hex digest of all embedded Quarry YAML rules.
 func EmbeddedRulesDigest() string {
 	initEmbeddedCompiledRules()
 	if embeddedDigest != "" {
