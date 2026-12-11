@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -48,3 +49,18 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/*.zip
+
+  sbom-release:
+    needs: [release]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: bonjoski/.github/.github/workflows/bom-release.yml@221990f7fede186eea2d1a017372e8cd476cf1eb
+    with:
+      repo_slug: argus
+      kit_ref: "221990f7fede186eea2d1a017372e8cd476cf1eb"
+      verify_git_signature: true
+      enable_cosign: true
+      enable_github_attestation: true
+      publish_github_release: true
