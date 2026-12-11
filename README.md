@@ -272,13 +272,13 @@ gh attestation verify argus_v0.10.1_linux_amd64.tar.gz --repo bonjoski/argus
 
 #### B. Verify via Sigstore Cosign
 ```bash
-# Download checksum and signature files
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.8.2/checksums.txt
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.8.2/checksums.txt.sig
+# Download checksum and Sigstore bundle files
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.1/checksums.txt
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.1/checksums.txt.sigstore.json
 
 # Verify signature against Sigstore transparency log (Rekor / Fulcio)
 cosign verify-blob \
-  --signature checksums.txt.sig \
+  --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp "^https://github.com/bonjoski/argus/.github/workflows/release.yml" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   checksums.txt
