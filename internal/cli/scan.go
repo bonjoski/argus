@@ -42,6 +42,7 @@ func newScanCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&astScan, "ast", false, "Scan raw source files for imported dependencies without requiring a lockfile")
+	attachVettingFlags(cmd, true)
 
 	return cmd
 }
@@ -55,6 +56,9 @@ type scanSummary struct {
 }
 
 func runScan(cmd *cobra.Command, args []string) error {
+	if err := validateThreshold(threshold); err != nil {
+		return err
+	}
 	if astScan {
 		return runASTScan(cmd, args)
 	}
@@ -160,11 +164,12 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 	for report := range results {
 		allReports = append(allReports, report)
+		blocked, clean := classifyBatchReport(report, threshold)
 		switch {
-		case report.TotalScore < 30:
-			cleanCount++
-		case report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical:
+		case blocked:
 			blockedCount++
+		case clean:
+			cleanCount++
 		default:
 			warningCount++
 		}
@@ -198,16 +203,12 @@ func runScan(cmd *cobra.Command, args []string) error {
 	}
 
 	// Exit Code Policies
-	if force {
-		return nil
-	}
-
 	if blockedCount > 0 {
-		os.Exit(1)
+		return &cliExitError{code: 1}
 	}
 
 	if strictMode && warningCount > 0 {
-		os.Exit(2)
+		return &cliExitError{code: 2}
 	}
 
 	return nil
@@ -415,11 +416,12 @@ func runASTScan(cmd *cobra.Command, paths []string) error {
 
 	for report := range results {
 		allReports = append(allReports, report)
+		blocked, clean := classifyBatchReport(report, threshold)
 		switch {
-		case report.TotalScore < 30:
-			cleanCount++
-		case report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical:
+		case blocked:
 			blockedCount++
+		case clean:
+			cleanCount++
 		default:
 			warningCount++
 		}
@@ -450,16 +452,12 @@ func runASTScan(cmd *cobra.Command, paths []string) error {
 		renderScanSummary(os.Stdout, fmt.Sprintf("AST scan (%v)", paths), summary)
 	}
 
-	if force {
-		return nil
-	}
-
 	if blockedCount > 0 {
-		os.Exit(1)
+		return &cliExitError{code: 1}
 	}
 
 	if strictMode && warningCount > 0 {
-		os.Exit(2)
+		return &cliExitError{code: 2}
 	}
 
 	return nil

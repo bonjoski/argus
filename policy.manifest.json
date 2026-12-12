@@ -4,7 +4,7 @@
   "epvp_version": "1.0",
   "tool": "argus",
   "display_name": "Argus Pre-Flight Supply Chain & Slopsquatting Interceptor",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "description": "Pre-flight dependency provenance verifier, Quarry behavioral analyzer, slopsquatting detector, and killswitch bus.",
   "category": "supply_chain",
   "documentation_url": "https://github.com/bonjoski/argus/blob/main/README.md",

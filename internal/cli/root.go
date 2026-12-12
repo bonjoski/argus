@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/version"
 	"bonjoski/argus/pkg/ux"
 )
@@ -16,14 +17,66 @@ var (
 	GitCommit = version.GitCommit
 	BuildDate = version.BuildDate
 
-	jsonOutput  bool
+	jsonOutput     bool
+	whyOutput      bool
+	nonInteractive bool
+
+	// Scoped vetting flags bound only to vetting/interception subcommands
+	// (vet, add, diff, scan, mirror start/run) via attachVettingFlags.
 	sarifOutput bool
-	whyOutput   bool
 	strictMode  bool
-	threshold   int
+	threshold   = 50
 	noCache     bool
-	force       bool
 )
+
+func validateThreshold(val int) error {
+	if val < 0 || val > 100 {
+		return &ux.FixForwardError{
+			Tool:           "argus",
+			Code:           "ARGUS_INVALID_THRESHOLD",
+			Summary:        fmt.Sprintf("Invalid --threshold %d (must be between 0 and 100)", val),
+			RemediationCmd: "argus vet --threshold 50 <ecosystem> <package>",
+			WhyOneLiner:    "Risk scores are bounded 0..100; out-of-range thresholds would silently disable or distort blocking.",
+			ExitCode:       2,
+		}
+	}
+	return nil
+}
+
+// classifyBatchReport assigns a report to blocked, clean, or warning with strict
+// threshold precedence so --threshold < 30 is never bypassed by the < 30 clean bucket.
+func classifyBatchReport(rep *model.RiskReport, effThreshold int) (blocked, clean bool) {
+	if rep == nil {
+		return true, false
+	}
+	if rep.TotalScore >= effThreshold || rep.RiskLevel == model.RiskLevelCritical || rep.Provenance.IsSecurityTombstone {
+		return true, false
+	}
+	if rep.TotalScore < 30 {
+		return false, true
+	}
+	return false, false
+}
+
+// cliExitError allows subcommands to signal deterministic exit codes without
+// calling os.Exit inside testable command handlers.
+type cliExitError struct {
+	code int
+	msg  string
+}
+
+func (e *cliExitError) Error() string {
+	return e.msg
+}
+
+func attachVettingFlags(cmd *cobra.Command, includeSARIF bool) {
+	cmd.Flags().IntVar(&threshold, "threshold", 50, "Risk score threshold (0-100) to trigger hard blocking; CRITICAL (>=80) always blocks")
+	cmd.Flags().BoolVar(&strictMode, "strict", false, "Strict mode: also fail on WARNING findings (score 30..threshold-1, HIGH >=60 if threshold > 60, or any veto finding)")
+	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass local SQLite cache and force fresh upstream query")
+	if includeSARIF {
+		cmd.Flags().BoolVar(&sarifOutput, "sarif", false, "Output results in OASIS SARIF v2.1.0 format")
+	}
+}
 
 var rootCmd = &cobra.Command{
 	Use:   "argus",
@@ -41,12 +94,8 @@ func init() {
 		rootCmd.Version = fmt.Sprintf("%s (commit: %s, built: %s)", Version, GitCommit, BuildDate)
 	}
 	rootCmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output results in JSON format")
-	rootCmd.PersistentFlags().BoolVar(&sarifOutput, "sarif", false, "Output results in OASIS SARIF v2.1.0 format")
 	rootCmd.PersistentFlags().BoolVar(&whyOutput, "why", false, "Show progressive disclosure explanation, Quarry signals, and CWE/OWASP references")
-	rootCmd.PersistentFlags().BoolVar(&strictMode, "strict", false, "Strict mode: fail on HIGH (>=60) risk scores in addition to CRITICAL")
-	rootCmd.PersistentFlags().IntVar(&threshold, "threshold", 50, "Risk score threshold to trigger hard blocking (default: 50)")
-	rootCmd.PersistentFlags().BoolVar(&noCache, "no-cache", false, "Bypass local SQLite cache and force fresh upstream query")
-	rootCmd.PersistentFlags().BoolVarP(&force, "force", "f", false, "Force installation even if package risk score is CRITICAL (>=80)")
+	rootCmd.PersistentFlags().BoolVar(&nonInteractive, "non-interactive", false, "Disable interactive TTY prompts and enforce fail-closed automation guards")
 
 	rootCmd.AddCommand(newVetCmd())
 	rootCmd.AddCommand(newAddCmd())
@@ -76,6 +125,17 @@ func init() {
 
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
+		var exitErr *cliExitError
+		if errors.As(err, &exitErr) {
+			if exitErr.msg != "" {
+				fmt.Fprintf(os.Stderr, "Error: %s\n", exitErr.msg)
+			}
+			code := exitErr.code
+			if code == 0 {
+				code = 1
+			}
+			os.Exit(code)
+		}
 		var ffe *ux.FixForwardError
 		if errors.As(err, &ffe) {
 			_ = ffe.Render(os.Stderr, jsonOutput, whyOutput)

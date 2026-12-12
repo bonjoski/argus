@@ -44,6 +44,7 @@ and verifies provenance before commit.`,
 	}
 
 	cmd.Flags().BoolVar(&diffCached, "cached", false, "Inspect staged changes (git diff --cached)")
+	attachVettingFlags(cmd, true)
 
 	return cmd
 }
@@ -58,6 +59,9 @@ type diffSummary struct {
 }
 
 func runDiff(cmd *cobra.Command, args []string) error {
+	if err := validateThreshold(threshold); err != nil {
+		return err
+	}
 	workDir := ""
 	if len(args) > 0 {
 		workDir = args[0]
@@ -211,11 +215,12 @@ func runDiff(cmd *cobra.Command, args []string) error {
 
 	for rep := range results {
 		allReports = append(allReports, rep)
+		blocked, clean := classifyBatchReport(rep, threshold)
 		switch {
-		case rep.TotalScore < 30:
-			cleanCount++
-		case rep.TotalScore >= threshold || rep.RiskLevel == model.RiskLevelCritical:
+		case blocked:
 			blockedCount++
+		case clean:
+			cleanCount++
 		default:
 			warningCount++
 		}
@@ -251,16 +256,12 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		renderDiffSummary(os.Stdout, modeStr, summary, candidateMap)
 	}
 
-	if force {
-		return nil
-	}
-
 	if !weaponReport.Allowed || blockedCount > 0 {
-		os.Exit(1)
+		return &cliExitError{code: 1}
 	}
 
 	if strictMode && warningCount > 0 {
-		os.Exit(2)
+		return &cliExitError{code: 2}
 	}
 
 	return nil

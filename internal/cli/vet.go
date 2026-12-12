@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
 	"bonjoski/argus/internal/ast"
@@ -69,6 +68,7 @@ func newVetCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&vetSanitize, "sanitize", false, "Download and neutralize lifecycle scripts from package archive")
 	cmd.Flags().BoolVar(&vetQuarantine, "quarantine", false, "Download and store package archive in Quarantine Store")
 	cmd.Flags().BoolVar(&vetSandbox, "sandbox", false, "Run vetting hooks / pre-flight tests in isolated system sandbox")
+	attachVettingFlags(cmd, true)
 
 	return cmd
 }
@@ -78,6 +78,9 @@ func parsePackageSpec(spec string) (name, version string) {
 }
 
 func runVet(cmd *cobra.Command, args []string) error {
+	if err := validateThreshold(threshold); err != nil {
+		return err
+	}
 	// 1. Dispatch --lockfile
 	if vetLockfile != "" {
 		targetFile := vetLockfile
@@ -139,20 +142,35 @@ func runVet(cmd *cobra.Command, args []string) error {
 		ctx = context.Background()
 	}
 
-	// Load enterprise policy (.argusrc.yaml) if available
-	entPolicy, _ := policy.Load("")
+	// Load enterprise policy (.argusrc.yaml) if available; fail closed on malformed policy.
+	entPolicy, polErr := policy.Load("")
+	if polErr != nil {
+		return &ux.FixForwardError{
+			Tool:           "argus",
+			Code:           "ARGUS_POLICY_LOAD_FAILED",
+			Summary:        fmt.Sprintf("Failed to load .argusrc.yaml policy: %v", polErr),
+			RemediationCmd: "Fix syntax errors in `.argusrc.yaml` and re-run",
+			WhyOneLiner:    "Argus fails closed rather than silently bypassing malformed enterprise policy files.",
+			ExitCode:       2,
+		}
+	}
+	effThreshold := threshold
+	effStrict := strictMode
 	if entPolicy != nil {
 		if entPolicy.Threshold > 0 && !cmd.Flags().Changed("threshold") {
-			threshold = entPolicy.Threshold
+			effThreshold = entPolicy.Threshold
 		}
 		if entPolicy.Strict && !cmd.Flags().Changed("strict") {
-			strictMode = entPolicy.Strict
+			effStrict = entPolicy.Strict
 		}
 
 		// Pre-flight blocklist check
 		if blocked, reason := entPolicy.MatchBlocklist(pkgName, ""); blocked {
 			return fmt.Errorf("POLICY BLOCK: %s", reason)
 		}
+	}
+	if err := validateThreshold(effThreshold); err != nil {
+		return err
 	}
 
 	var report *model.RiskReport
@@ -216,14 +234,9 @@ func runVet(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	isBlocked := false
-	if report.TotalScore >= 80 || report.RiskLevel == model.RiskLevelCritical || report.Provenance.IsSecurityTombstone {
-		isBlocked = true
-	} else if report.TotalScore >= threshold {
-		isBlocked = true
-	} else if strictMode && (report.RiskLevel == model.RiskLevelHigh || report.TotalPenalties >= 60 || report.TotalScore >= 60 || hasVetoFinding) {
-		isBlocked = true
-	}
+	hardBlocked := report.TotalScore >= 80 || report.RiskLevel == model.RiskLevelCritical || report.Provenance.IsSecurityTombstone || report.TotalScore >= effThreshold
+	strictOnlyBlocked := !hardBlocked && effStrict && (report.RiskLevel == model.RiskLevelHigh || report.RiskLevel == model.RiskLevelMedium || report.TotalScore >= 30 || hasVetoFinding)
+	isBlocked := hardBlocked || strictOnlyBlocked
 
 	if isBlocked {
 		report.Blocked = true
@@ -299,8 +312,9 @@ func runVet(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Interactive TTY Mode Check
-	isInteractive := isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd()) && !jsonOutput && !sarifOutput
+	// Interactive TTY Mode Check (honors --non-interactive, ARGUS_NON_INTERACTIVE, and CI)
+	ttyBoth := isStreamTTY(os.Stdin.Fd()) && isStreamTTY(os.Stdout.Fd())
+	isInteractive := !isInvocationNonInteractive(nonInteractive, os.Getenv, ttyBoth) && !jsonOutput && !sarifOutput
 
 	if isInteractive {
 		if !isBlocked {
@@ -318,26 +332,18 @@ func runVet(cmd *cobra.Command, args []string) error {
 				return nil
 			}
 			fmt.Println("Installation aborted by user.")
-			os.Exit(1)
+			return &cliExitError{code: 1}
 		}
-		if force {
-			fmt.Printf("\n⚡ Warning: Critical threat (%d/100) overridden with --force. Proceeding.\n", report.TotalScore)
-			return nil
-		}
-		fmt.Printf("\n⛔ Hard Block: Critical risk score %d/100 (>= 80). Installation aborted. (Override with --force)\n", report.TotalScore)
-		os.Exit(1)
+		fmt.Printf("\n⛔ Hard Block: Critical risk score %d/100 (>= 80). Installation aborted. (To override during install, use `argus add --force-critical --reason \"...\"`)\n", report.TotalScore)
+		return &cliExitError{code: 1}
 	}
 
-	// Non-Interactive / CI Policies
-	if force {
-		return nil
+	// Non-Interactive / CI Policies (never bypassable in read-only `argus vet`)
+	if hardBlocked {
+		return &cliExitError{code: 1}
 	}
-
-	if isBlocked {
-		if strictMode && report.RiskLevel == model.RiskLevelHigh {
-			os.Exit(2)
-		}
-		os.Exit(1)
+	if strictOnlyBlocked {
+		return &cliExitError{code: 2}
 	}
 
 	return nil
@@ -477,11 +483,12 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 
 	for rep := range results {
 		allReports = append(allReports, rep)
+		blocked, clean := classifyBatchReport(rep, threshold)
 		switch {
-		case rep.TotalScore < 30:
-			cleanCount++
-		case rep.TotalScore >= threshold || rep.RiskLevel == model.RiskLevelCritical:
+		case blocked:
 			blockedCount++
+		case clean:
+			cleanCount++
 		default:
 			warningCount++
 		}
@@ -527,16 +534,12 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 		renderLockfileSummary(os.Stdout, filePath, summary.TotalScanned, cleanCount, warningCount, blockedCount, integrityReport, allReports)
 	}
 
-	if force {
-		return nil
-	}
-
 	if blockedCount > 0 {
-		os.Exit(1)
+		return &cliExitError{code: 1}
 	}
 
 	if strictMode && warningCount > 0 {
-		os.Exit(2)
+		return &cliExitError{code: 2}
 	}
 
 	return nil
@@ -746,11 +749,12 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 
 		for rep := range results {
 			allImportReports = append(allImportReports, rep)
+			blocked, clean := classifyBatchReport(rep, threshold)
 			switch {
-			case rep.TotalScore < 30:
-				cleanCount++
-			case rep.TotalScore >= threshold || rep.RiskLevel == model.RiskLevelCritical:
+			case blocked:
 				blockedCount++
+			case clean:
+				cleanCount++
 			default:
 				warningCount++
 			}
@@ -758,7 +762,7 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	weaponizedBlocked := !weaponReport.Allowed
-	overallAllowed := !weaponizedBlocked && blockedCount == 0
+	overallAllowed := !weaponizedBlocked && blockedCount == 0 && !(strictMode && warningCount > 0)
 
 	modeStr := "working tree changes"
 	if vetCached {
@@ -787,10 +791,10 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(summary)
-	}
-
-	if sarifOutput {
+		if err := enc.Encode(summary); err != nil {
+			return fmt.Errorf("failed to encode JSON diff output: %w", err)
+		}
+	} else if sarifOutput {
 		sarifRep := output.SARIFReporter{Version: Version}
 		for _, rep := range allImportReports {
 			if rep.TotalScore >= 30 {
@@ -801,16 +805,12 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 		renderDiffVetSummary(os.Stdout, modeStr, weaponReport, len(allImportReports), cleanCount, warningCount, blockedCount, allImportReports, candidateMap)
 	}
 
-	if force {
-		return nil
-	}
-
 	if weaponizedBlocked || blockedCount > 0 {
-		os.Exit(1)
+		return &cliExitError{code: 1}
 	}
 
 	if strictMode && warningCount > 0 {
-		os.Exit(2)
+		return &cliExitError{code: 2}
 	}
 
 	return nil

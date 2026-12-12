@@ -16,6 +16,7 @@ type Config struct {
 	UpstreamPyPI    string
 	UpstreamProxies map[model.Ecosystem]string
 	Threshold       int
+	ThresholdSet    bool
 	Strict          bool
 	VettingService  *service.VettingService
 	Policy          *policy.Policy

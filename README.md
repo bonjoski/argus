@@ -267,14 +267,14 @@ All official Argus releases include cryptographic **SLSA v1.0 Build Provenance**
 
 #### A. Verify SLSA Provenance via GitHub CLI
 ```bash
-gh attestation verify argus_v0.10.1_linux_amd64.tar.gz --repo bonjoski/argus
+gh attestation verify argus_v0.12.2_linux_amd64.tar.gz --repo bonjoski/argus
 ```
 
 #### B. Verify via Sigstore Cosign
 ```bash
 # Download checksum and Sigstore bundle files
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.1/checksums.txt
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.1/checksums.txt.sigstore.json
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.2/checksums.txt
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.2/checksums.txt.sigstore.json
 
 # Verify signature against Sigstore transparency log (Rekor / Fulcio)
 cosign verify-blob \

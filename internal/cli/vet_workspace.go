@@ -126,7 +126,7 @@ func newGitHookCmd() *cobra.Command {
 		Use:   "install",
 		Short: "Install post-checkout and post-merge hooks invoking 'argus vet-workspace'",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			overwrite := forceHook || force
+			overwrite := forceHook
 			if repoDir == "" {
 				repoDir = "."
 			}

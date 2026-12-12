@@ -69,7 +69,7 @@ func StartBackgroundMirror(execPath string, port int, upstreamNPM, upstreamPyPI 
 	if upstreamPyPI != "" {
 		args = append(args, "--upstream-pypi", upstreamPyPI)
 	}
-	if threshold > 0 {
+	if threshold >= 0 {
 		args = append(args, "--threshold", strconv.Itoa(threshold))
 	}
 	if strict {

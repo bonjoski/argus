@@ -86,7 +86,10 @@ func NewServer(cfg Config) *Server {
 	cfg.UpstreamProxies[model.EcosystemNPM] = cfg.UpstreamNPM
 	cfg.UpstreamProxies[model.EcosystemPyPI] = cfg.UpstreamPyPI
 
-	if cfg.Threshold <= 0 {
+	if !cfg.ThresholdSet && cfg.Threshold <= 0 {
+		cfg.Threshold = def.Threshold
+	}
+	if cfg.Threshold < 0 || cfg.Threshold > 100 {
 		cfg.Threshold = def.Threshold
 	}
 	if cfg.ReadTimeout <= 0 {
@@ -403,12 +406,12 @@ func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, 
 	}
 
 	threshold := s.cfg.Threshold
-	if threshold <= 0 {
+	if !s.cfg.ThresholdSet && threshold <= 0 {
 		threshold = 50
 	}
 
-	isBlocked := report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical
-	if s.cfg.Strict && (report.TotalScore >= 60 || report.RiskLevel == model.RiskLevelHigh) {
+	isBlocked := report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical || report.Provenance.IsSecurityTombstone
+	if s.cfg.Strict && (report.TotalScore >= 30 || report.RiskLevel == model.RiskLevelMedium || report.RiskLevel == model.RiskLevelHigh) {
 		isBlocked = true
 	}
 

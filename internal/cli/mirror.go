@@ -61,9 +61,12 @@ func newMirrorStartCmd() *cobra.Command {
 		Use:   "start",
 		Short: "Start the Argus registry mirror proxy (foreground or background daemon)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateThreshold(threshold); err != nil {
+				return err
+			}
 			if mirrorDaemon {
 				execPath, _ := os.Executable()
-				if err := mirror.StartBackgroundMirror(execPath, mirrorPort, mirrorUpstreamNPM, mirrorUpstreamPyPI, 50, false, mirrorPIDPath, mirrorLogPath); err != nil {
+				if err := mirror.StartBackgroundMirror(execPath, mirrorPort, mirrorUpstreamNPM, mirrorUpstreamPyPI, threshold, strictMode, mirrorPIDPath, mirrorLogPath); err != nil {
 					return fmt.Errorf("failed to start background mirror: %w", err)
 				}
 
@@ -89,11 +92,12 @@ func newMirrorStartCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&mirrorDaemon, "daemon", false, "Run mirror proxy in the background as a resident daemon")
+	attachVettingFlags(cmd, false)
 	return cmd
 }
 
 func newMirrorRunCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:    "run",
 		Short:  "Run the Argus registry mirror proxy in the foreground",
 		Hidden: true,
@@ -101,9 +105,14 @@ func newMirrorRunCmd() *cobra.Command {
 			return runMirrorServer(cmd)
 		},
 	}
+	attachVettingFlags(cmd, false)
+	return cmd
 }
 
 func runMirrorServer(cmd *cobra.Command) error {
+	if err := validateThreshold(threshold); err != nil {
+		return err
+	}
 	// 1. Initialize SQLite Cache Store
 	var cacheStore cache.Store
 	dbPath, err := cache.DefaultCachePath()
@@ -157,7 +166,9 @@ func runMirrorServer(cmd *cobra.Command) error {
 		Policy:         entPolicy,
 		PIDFile:        mirrorPIDPath,
 		StateFile:      statePath,
-		Threshold:      50,
+		Threshold:      threshold,
+		ThresholdSet:   cmd.Flags().Changed("threshold"),
+		Strict:         strictMode,
 	}
 
 	server := mirror.NewServer(cfg)

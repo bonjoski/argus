@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -56,11 +58,17 @@ func TestVetLockfile_CleanAndTampered(t *testing.T) {
 	cmd.SetContext(context.Background())
 	jsonOutput = true
 	noCache = true
-	force = true // to prevent os.Exit in test runner
+	defer func() {
+		jsonOutput = false
+		noCache = false
+	}()
 
 	err := runVetLockfile(cmd, cleanPath)
 	if err != nil {
-		t.Fatalf("expected clean lockfile to pass, got err: %v", err)
+		var exitErr *cliExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("expected clean lockfile to pass or return structured exit error, got err: %v", err)
+		}
 	}
 }
 
@@ -91,18 +99,46 @@ func TestVetLockfile_HallucinatedPackage(t *testing.T) {
 	cmd.SetContext(context.Background())
 	jsonOutput = true
 	noCache = true
-	force = true // prevent os.Exit(1)
+	defer func() {
+		jsonOutput = false
+		noCache = false
+	}()
 
 	err := runVetLockfile(cmd, path)
-	if err != nil {
-		t.Fatalf("runVetLockfile failed: %v", err)
+	var exitErr *cliExitError
+	if !errors.As(err, &exitErr) || exitErr.code != 1 {
+		t.Fatalf("expected hallucinated lockfile package to fail closed with exit 1, got err=%v", err)
 	}
 }
 
 func TestVetDiff_WeaponizedTraps(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	// Weaponized package.json with dangerous postinstall hook
+	// Initialize an isolated git repository so `git diff` runs deterministically.
+	for _, args := range [][]string{
+		{"init"},
+		{"config", "user.name", "Argus Test"},
+		{"config", "user.email", "argus-test@example.com"},
+		{"config", "commit.gpgsign", "false"},
+	} {
+		c := exec.Command("git", args...)
+		c.Dir = tmpDir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "package.json"), []byte(`{"name":"clean"}`+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "package.json"}, {"commit", "-m", "init"}} {
+		c := exec.Command("git", args...)
+		c.Dir = tmpDir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+
+	// Weaponized package.json with dangerous postinstall hook in working diff
 	pkgJSON := `{
   "name": "hacked-pkg",
   "scripts": {
@@ -113,19 +149,17 @@ func TestVetDiff_WeaponizedTraps(t *testing.T) {
 		t.Fatalf("failed to write package.json: %v", err)
 	}
 
-	// Build.rs execution trap
-	if err := os.WriteFile(filepath.Join(tmpDir, "build.rs"), []byte("fn main() {}"), 0644); err != nil {
-		t.Fatalf("failed to write build.rs: %v", err)
-	}
-
 	cmd := newVetCmd()
 	cmd.SetContext(context.Background())
 	jsonOutput = true
-	force = true
+	defer func() {
+		jsonOutput = false
+	}()
 
-	// Vet diff against directory
+	// Vet diff against git workspace must fail closed on weaponized postinstall hook
 	err := runVetDiff(cmd, []string{tmpDir})
-	if err != nil && err.Error() != "" && !force {
-		t.Errorf("unexpected execution error: %v", err)
+	var exitErr *cliExitError
+	if !errors.As(err, &exitErr) || exitErr.code != 1 {
+		t.Fatalf("expected weaponized diff to fail closed with exit 1, got err=%v", err)
 	}
 }

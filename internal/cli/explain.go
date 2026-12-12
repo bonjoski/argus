@@ -14,8 +14,6 @@ import (
 var (
 	explainAI        bool
 	explainEcosystem string
-	explainWhy       bool
-	explainJSON      bool
 )
 
 func newExplainCmd() *cobra.Command {
@@ -31,12 +29,8 @@ func newExplainCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer func() {
 				explainAI = false
-				explainWhy = false
-				explainJSON = false
 				explainEcosystem = "npm"
 				_ = cmd.Flags().Set("ai", "false")
-				_ = cmd.Flags().Set("why", "false")
-				_ = cmd.Flags().Set("json", "false")
 				_ = cmd.Flags().Set("ecosystem", "npm")
 			}()
 
@@ -44,8 +38,8 @@ func newExplainCmd() *cobra.Command {
 			if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
 				pkgName = args[0]
 			}
-			asJSON := jsonOutput || explainJSON
-			showWhy := whyOutput || explainWhy
+			asJSON := jsonOutput
+			showWhy := whyOutput
 
 			// Topic-based progressive disclosure (e.g., `argus explain argus_slopsquat_suspect`)
 			if topic := lookupExplainTopic(pkgName); topic != nil {
@@ -104,8 +98,6 @@ func newExplainCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&explainAI, "ai", false, "Use local redacted AI inference to explain supply-chain risks and canonical alternatives")
 	cmd.Flags().StringVar(&explainEcosystem, "ecosystem", "npm", "Package ecosystem (npm, pypi, cargo, go)")
-	cmd.Flags().BoolVar(&explainWhy, "why", false, "Show full Quarry provenance signals and CWE/OWASP LLM references")
-	cmd.Flags().BoolVar(&explainJSON, "json", false, "Emit structured UB-CLI-v2 FixForwardError JSON")
 	return cmd
 }
 
