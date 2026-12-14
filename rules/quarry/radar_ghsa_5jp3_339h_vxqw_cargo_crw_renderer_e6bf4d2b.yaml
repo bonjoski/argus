@@ -1,0 +1,14 @@
+name: radar_ghsa_5jp3_339h_vxqw_cargo_crw_renderer_e6bf4d2b
+version: 1.0
+description: "GHSA-5jp3-339h-vxqw (CVE-2026-87007): Block vulnerable crw-renderer \u2014 fastCRW: SSRF via JS-Rendering (CDP) Tiers Bypasses URL Safety Filter in crw Allows Attacker to Read Internal Network Responses via Open..."
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^crw\\-renderer$"
+        vulnerable_versions: "<=0.29.0"

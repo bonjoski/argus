@@ -1,0 +1,14 @@
+name: radar_ghsa_qg3h_xpfc_449f
+version: 1.0
+description: "GHSA-qg3h-xpfc-449f (CVE-2026-144336): Block vulnerable filelock \u2014 filelock: Crafted lock database delays free ReadWriteLock acquisition"
+severity: LOW
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^filelock$"
+        vulnerable_versions: "<4.3.0"

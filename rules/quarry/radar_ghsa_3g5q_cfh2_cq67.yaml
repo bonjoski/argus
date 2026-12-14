@@ -1,0 +1,14 @@
+name: radar_ghsa_3g5q_cfh2_cq67
+version: 1.0
+description: "GHSA-3g5q-cfh2-cq67 (CVE-2026-58250): Block vulnerable github.com/nats-io/nats-server/v2 \u2014 NATS Server: Denial of service via repeated pre-authentication leafnode INFO messages"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/nats\\-io/nats\\-server/v2(?:/.*)?$"
+        vulnerable_versions: "<2.11.17 || >=2.12.0-RC.1, <2.12.8"

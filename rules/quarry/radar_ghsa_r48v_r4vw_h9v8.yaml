@@ -1,0 +1,14 @@
+name: radar_ghsa_r48v_r4vw_h9v8
+version: 1.0
+description: "GHSA-r48v-r4vw-h9v8: Block vulnerable github.com/gohugoio/hugo \u2014 Hugo: Build-host file disclosure through path traversal in vendored module metadata"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/gohugoio/hugo(?:/.*)?$"
+        vulnerable_versions: ">=0.56.0, <0.170.0"

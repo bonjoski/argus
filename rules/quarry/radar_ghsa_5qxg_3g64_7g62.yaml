@@ -1,0 +1,14 @@
+name: radar_ghsa_5qxg_3g64_7g62
+version: 1.0
+description: "GHSA-5qxg-3g64-7g62 (CVE-2026-144338): Block vulnerable filelock \u2014 filelock: Shared-directory entries delay read-write locks beyond timeout"
+severity: LOW
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^filelock$"
+        vulnerable_versions: "<4.3.0"

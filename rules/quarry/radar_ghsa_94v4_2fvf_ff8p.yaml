@@ -1,0 +1,14 @@
+name: radar_ghsa_94v4_2fvf_ff8p
+version: 1.0
+description: "GHSA-94v4-2fvf-ff8p (CVE-2026-75515): Block vulnerable async-upnp-client \u2014 async-upnp-client: SSRF via unvalidated service URLs and weak discovery-location validation"
+severity: LOW
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^async\\-upnp\\-client$"
+        vulnerable_versions: "<=0.47.0"

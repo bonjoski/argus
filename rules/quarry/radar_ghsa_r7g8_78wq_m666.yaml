@@ -1,0 +1,14 @@
+name: radar_ghsa_r7g8_78wq_m666
+version: 1.0
+description: "GHSA-r7g8-78wq-m666 (CVE-2026-63631): Block vulnerable github.com/kubeflow/hub \u2014 Kubeflow Model Registry allows cross-tenant access through an overly broad Istio authorization policy"
+severity: CRITICAL
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/kubeflow/hub(?:/.*)?$"
+        vulnerable_versions: "<0.3.11"

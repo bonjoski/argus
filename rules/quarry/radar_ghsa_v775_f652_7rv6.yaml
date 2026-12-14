@@ -1,0 +1,14 @@
+name: radar_ghsa_v775_f652_7rv6
+version: 1.0
+description: "GHSA-v775-f652-7rv6 (CVE-2026-137200): Block vulnerable engine.io \u2014 Socket.IO: Engine.IO DoS via unhandled upgrade error"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^engine\\.io$"
+        vulnerable_versions: "<6.6.12"

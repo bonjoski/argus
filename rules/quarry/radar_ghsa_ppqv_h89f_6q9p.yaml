@@ -1,0 +1,14 @@
+name: radar_ghsa_ppqv_h89f_6q9p
+version: 1.0
+description: "GHSA-ppqv-h89f-6q9p: Block vulnerable django-cms \u2014 Django CMS wizard permits cross-site page creation through an unvalidated parent"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^django\\-cms$"
+        vulnerable_versions: ">=5.1.0-alpha.1, <5.1.3 || <5.0.12"

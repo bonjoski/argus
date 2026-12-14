@@ -1,0 +1,14 @@
+name: radar_ghsa_r2qv_x3rg_p49m_pypi_e_memory_mcp_eddfaeec
+version: 1.0
+description: "GHSA-r2qv-x3rg-p49m (CVE-2026-114497): Block vulnerable codebase-memory-mcp \u2014 codebase-memory-mcp: UI process-kill route skipped the ownership check on Windows, allowing termination of arbitrary processes"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^codebase\\-memory\\-mcp$"
+        vulnerable_versions: "<0.10.0"

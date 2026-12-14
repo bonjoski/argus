@@ -1,0 +1,14 @@
+name: radar_ghsa_x9cq_qqfm_8972
+version: 1.0
+description: "GHSA-x9cq-qqfm-8972 (CVE-2026-144341): Block vulnerable filelock \u2014 filelock: Readable database oplock delays async cancellation on Windows"
+severity: LOW
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^filelock$"
+        vulnerable_versions: "=4.2.12"

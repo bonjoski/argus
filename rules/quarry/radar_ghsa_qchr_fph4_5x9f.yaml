@@ -1,0 +1,14 @@
+name: radar_ghsa_qchr_fph4_5x9f
+version: 1.0
+description: "GHSA-qchr-fph4-5x9f (CVE-2026-64673): Block vulnerable github.com/gruntwork-io/terragrunt \u2014 Terragrunt: Engine ZIP archive extraction has no size or file-count limits, enabling decompression bomb DoS"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/gruntwork\\-io/terragrunt(?:/.*)?$"
+        vulnerable_versions: "<1.1.1"

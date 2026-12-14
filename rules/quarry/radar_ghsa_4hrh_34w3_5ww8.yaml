@@ -1,0 +1,14 @@
+name: radar_ghsa_4hrh_34w3_5ww8
+version: 1.0
+description: "GHSA-4hrh-34w3-5ww8 (CVE-2026-104099): Block vulnerable github.com/fabiolb/fabio \u2014 Fabio: Access-control bypass through unnormalized request paths"
+severity: CRITICAL
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/fabiolb/fabio(?:/.*)?$"
+        vulnerable_versions: "<1.7.3"

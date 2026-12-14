@@ -1,0 +1,14 @@
+name: radar_ghsa_82ww_mx23_fmq6
+version: 1.0
+description: "GHSA-82ww-mx23-fmq6 (CVE-2026-81512): Block vulnerable holocron-sync \u2014 Holocron: Remote code execution via git ext:: transport in a crafted webhook clone URL (holocron-sync --webhook)"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^holocron\\-sync$"
+        vulnerable_versions: "<1.4.1"

@@ -1,0 +1,14 @@
+name: radar_ghsa_2crx_44xc_8wq7
+version: 1.0
+description: "GHSA-2crx-44xc-8wq7 (CVE-2026-145367): Block vulnerable istio.io/istio \u2014 Istio: ztunnel does not enforce AuthorizationPolicy trust domain restrictions"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^istio\\.io/istio(?:/.*)?$"
+        vulnerable_versions: ">=0.0.0-20260112152740-3af7534ca9a9, <0.0.0-20261202191158-a07a301441fc"

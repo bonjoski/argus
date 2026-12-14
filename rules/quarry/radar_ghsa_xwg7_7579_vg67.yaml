@@ -1,0 +1,14 @@
+name: radar_ghsa_xwg7_7579_vg67
+version: 1.0
+description: "GHSA-xwg7-7579-vg67 (CVE-2026-85276): Block vulnerable braintrust \u2014 Braintrust: LiteLLM instrumentation may record provider credentials in Braintrust trace metadata"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^braintrust$"
+        vulnerable_versions: ">=0.2.0, <0.28.0"

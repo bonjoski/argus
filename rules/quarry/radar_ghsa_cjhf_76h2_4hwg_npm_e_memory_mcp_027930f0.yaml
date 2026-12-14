@@ -1,0 +1,14 @@
+name: radar_ghsa_cjhf_76h2_4hwg_npm_e_memory_mcp_027930f0
+version: 1.0
+description: "GHSA-cjhf-76h2-4hwg (CVE-2026-114499): Block vulnerable codebase-memory-mcp \u2014 codebase-memory-mcp: Catastrophic backtracking in .gitignore glob matching lets a repository stall the indexer"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^codebase\\-memory\\-mcp$"
+        vulnerable_versions: "<0.10.0"

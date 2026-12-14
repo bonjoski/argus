@@ -1,0 +1,14 @@
+name: radar_ghsa_955h_xwp6_26x3
+version: 1.0
+description: "GHSA-955h-xwp6-26x3: Block vulnerable github.com/siyuan-note/siyuan/kernel \u2014 SiYuan Publish service exposes block memos to Readers"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/siyuan\\-note/siyuan/kernel(?:/.*)?$"
+        vulnerable_versions: "<0.0.0-20261122171300-b54e69e74e63"

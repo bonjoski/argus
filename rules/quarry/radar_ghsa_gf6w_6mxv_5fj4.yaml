@@ -1,0 +1,14 @@
+name: radar_ghsa_gf6w_6mxv_5fj4
+version: 1.0
+description: "GHSA-gf6w-6mxv-5fj4 (CVE-2026-145237): Block vulnerable istio.io/istio \u2014 Istio: Cross-cluster secret disclosure via spoofed CLUSTER_ID in multicluster istiod"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^istio\\.io/istio(?:/.*)?$"
+        vulnerable_versions: ">=0.0.0-20260112152740-3af7534ca9a9, <0.0.0-20261107225448-c8e9b6aa7312"

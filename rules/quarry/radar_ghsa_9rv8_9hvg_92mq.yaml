@@ -1,0 +1,14 @@
+name: radar_ghsa_9rv8_9hvg_92mq
+version: 1.0
+description: "GHSA-9rv8-9hvg-92mq (CVE-2026-35376): Block vulnerable uu-chcon \u2014 chcon: recursive relabel not anchored to traversal dirfd (TOCTOU)"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: cargo
+        package_name_matches: "^uu\\-chcon$"
+        vulnerable_versions: "<=0.9.0"

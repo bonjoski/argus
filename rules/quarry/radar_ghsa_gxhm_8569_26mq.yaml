@@ -1,0 +1,14 @@
+name: radar_ghsa_gxhm_8569_26mq
+version: 1.0
+description: "GHSA-gxhm-8569-26mq (CVE-2026-77566): Block vulnerable github.com/l3montree-dev/devguard \u2014 DevGuard: Cross-tenant webhook hijacking and deletion: missing organization-ownership check on webhook update/delete"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/l3montree\\-dev/devguard(?:/.*)?$"
+        vulnerable_versions: "<1.9.1"

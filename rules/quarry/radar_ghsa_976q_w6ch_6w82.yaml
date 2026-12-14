@@ -1,0 +1,14 @@
+name: radar_ghsa_976q_w6ch_6w82
+version: 1.0
+description: "GHSA-976q-w6ch-6w82: Block vulnerable django-cms \u2014 Django-cms Page-tree copy, duplicate and move can disclose view-restricted pages and discard their view restrictions"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^django\\-cms$"
+        vulnerable_versions: ">=5.1.0-alpha.1, <5.1.3 || <5.0.12"

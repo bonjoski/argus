@@ -1,0 +1,14 @@
+name: radar_ghsa_cx2x_xp53_fq3w
+version: 1.0
+description: "GHSA-cx2x-xp53-fq3w (CVE-2026-144335): Block vulnerable filelock \u2014 filelock: Failed async lock construction disables fork resets for other locks"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^filelock$"
+        vulnerable_versions: "<4.3.0"

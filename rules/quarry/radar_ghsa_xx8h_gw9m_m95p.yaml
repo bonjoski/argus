@@ -1,0 +1,14 @@
+name: radar_ghsa_xx8h_gw9m_m95p
+version: 1.0
+description: "GHSA-xx8h-gw9m-m95p (CVE-2026-77624): Block vulnerable github.com/akuity/kargo \u2014 Kargo: Privilege escalation via Generic Resource Creation API Endpoints"
+severity: CRITICAL
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/akuity/kargo(?:/.*)?$"
+        vulnerable_versions: ">=0.1.0, <1.9.10 || >=1.10.0, <1.10.9 || >=1.11.0, <1.11.12"

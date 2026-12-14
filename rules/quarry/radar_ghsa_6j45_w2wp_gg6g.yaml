@@ -1,0 +1,14 @@
+name: radar_ghsa_6j45_w2wp_gg6g
+version: 1.0
+description: "GHSA-6j45-w2wp-gg6g (CVE-2026-85722): Block vulnerable @tinyhttp/send \u2014 tinyhttp: Path Traversal in 'res.sendFile()' and 'res.download()' when 'root' option is not specified."
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^@tinyhttp/send$"
+        vulnerable_versions: "<2.2.6"

@@ -1,0 +1,14 @@
+name: radar_ghsa_637h_v79h_mvqf
+version: 1.0
+description: "GHSA-637h-v79h-mvqf (CVE-2026-137181): Block vulnerable github.com/openfga/openfga \u2014 OpenFGA: Request timeouts can cause OpenFGA to grant unauthorized access"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/openfga/openfga(?:/.*)?$"
+        vulnerable_versions: ">=1.10.3, <1.23.0"

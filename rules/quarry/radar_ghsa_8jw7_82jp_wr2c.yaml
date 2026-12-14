@@ -1,0 +1,14 @@
+name: radar_ghsa_8jw7_82jp_wr2c
+version: 1.0
+description: "GHSA-8jw7-82jp-wr2c (CVE-2026-144421): Block vulnerable istio.io/istio \u2014 Istio: istiod crash via AuthorizationPolicy with empty to or from entry in ambient mode"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^istio\\.io/istio(?:/.*)?$"
+        vulnerable_versions: ">=0.0.0-20260112152740-3af7534ca9a9, <0.0.0-20261107225427-1556b352b64d"

@@ -1,0 +1,14 @@
+name: radar_ghsa_pr5r_qq8m_ppjq
+version: 1.0
+description: "GHSA-pr5r-qq8m-ppjq (CVE-2026-77563): Block vulnerable github.com/l3montree-dev/devguard \u2014 DevGuard: Remote Code Execution via config files (checkov)"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/l3montree\\-dev/devguard(?:/.*)?$"
+        vulnerable_versions: "<1.9.1"

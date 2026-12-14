@@ -1,0 +1,14 @@
+name: radar_ghsa_x7xj_4j4f_88xr_go__lfs_git_lfs_3487d76d
+version: 1.0
+description: "GHSA-x7xj-4j4f-88xr (CVE-2026-69261): Block vulnerable github.com/git-lfs/git-lfs \u2014 Git LFS may leak HTTP headers after redirections"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/git\\-lfs/git\\-lfs(?:/.*)?$"
+        vulnerable_versions: ">=0.5.0, <=2.13.3"

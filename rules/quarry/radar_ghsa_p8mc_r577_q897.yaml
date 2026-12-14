@@ -1,0 +1,14 @@
+name: radar_ghsa_p8mc_r577_q897
+version: 1.0
+description: "GHSA-p8mc-r577-q897: Block vulnerable convex \u2014 convex: Cross-origin exposure of anonymous deployment keys enables local code execution"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^convex$"
+        vulnerable_versions: ">=1.22.0, <1.41.0"

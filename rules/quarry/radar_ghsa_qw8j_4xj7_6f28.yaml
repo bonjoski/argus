@@ -1,0 +1,14 @@
+name: radar_ghsa_qw8j_4xj7_6f28
+version: 1.0
+description: "GHSA-qw8j-4xj7-6f28: Block vulnerable convex \u2014 convex: DNS rebinding can execute code on a developer\u2019s computer in anonymous mode"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^convex$"
+        vulnerable_versions: ">=1.41.0, <1.48.0"

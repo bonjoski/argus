@@ -1,0 +1,14 @@
+name: radar_ghsa_fph3_ppxq_vg3g
+version: 1.0
+description: "GHSA-fph3-ppxq-vg3g (CVE-2026-97383): Block vulnerable abstractintegratedmodule \u2014 AbstractIntegratedModule: Exposed authentication Security Vulnerability in the P2P Layer"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^abstractintegratedmodule$"
+        vulnerable_versions: ">=0.1.0, <0.8.2"

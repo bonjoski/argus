@@ -1,0 +1,14 @@
+name: radar_ghsa_jwjq_c2gw_w78m
+version: 1.0
+description: "GHSA-jwjq-c2gw-w78m: Block vulnerable executor-engine \u2014 Malicious code in executor-engine (PyPI)"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^executor\\-engine$"
+        vulnerable_versions: "=0.3.4 || =0.3.5"

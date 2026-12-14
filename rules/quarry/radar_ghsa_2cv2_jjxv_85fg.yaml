@@ -1,0 +1,14 @@
+name: radar_ghsa_2cv2_jjxv_85fg
+version: 1.0
+description: "GHSA-2cv2-jjxv-85fg: Block vulnerable funcdesc \u2014 Malicious code in funcdesc (PyPI)"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^funcdesc$"
+        vulnerable_versions: "=0.2.2 || =0.2.3"
