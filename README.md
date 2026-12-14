@@ -13,7 +13,7 @@
   <a href="https://slsa.dev"><img src="https://slsa.dev/images/gh-badge-level2.svg" alt="SLSA 2"/></a>
   <a href="https://github.com/bonjoski/argus/releases/latest"><img src="https://img.shields.io/github/v/release/bonjoski/argus?color=blue&label=release" alt="Latest Release"/></a>
   <a href="https://github.com/bonjoski/argus/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"/></a>
-  <a href="https://golang.org"><img src="https://img.shields.io/badge/go-1.27.3-blue.svg" alt="Go Version"/></a>
+  <a href="https://golang.org"><img src="https://img.shields.io/badge/go-1.27.5-blue.svg" alt="Go Version"/></a>
   <a href="https://sigstore.dev"><img src="https://img.shields.io/badge/cosign-keyless--signed-blueviolet.svg" alt="Cosign Keyless Signed"/></a>
 </p>
 
@@ -50,10 +50,11 @@ Example calm Fix-Forward output (default ≤3 lines; add `--why` for Quarry sign
 - [How Argus Works (Architecture)](#-how-argus-works-architecture)
 - [Supported Ecosystems (12 Ecosystems & Infrastructure)](#-supported-ecosystems-12-ecosystems--infrastructure)
 - [Installation](#-installation)
-  - [Pre-Built Binaries (Recommended)](#1-pre-built-binaries-recommended)
-  - [Cryptographic Verification via Sigstore Cosign](#2-cryptographic-verification-via-sigstore-cosign)
-  - [Via Go Toolchain](#3-via-go-toolchain)
-  - [Build from Source](#4-build-from-source)
+  - [Homebrew (macOS & Linux)](#1-homebrew-macos--linux)
+  - [Pre-Built Binaries (Recommended)](#2-pre-built-binaries-recommended)
+  - [Cryptographic Verification via Sigstore Cosign](#3-cryptographic-verification-via-sigstore-cosign)
+  - [Via Go Toolchain](#4-via-go-toolchain)
+  - [Build from Source](#5-build-from-source)
 - [Quickstart Guide](#-quickstart-guide)
   - [1. Single Package Provenance Vetting](#1-single-package-provenance-vetting)
   - [2. Lockfile Transitive Scan (CI/CD)](#2-lockfile-transitive-scan-cicd)
@@ -241,40 +242,40 @@ Download the latest pre-compiled binary for your operating system and architectu
 
 ```bash
 # macOS (Apple Silicon - M1/M2/M3/M4)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.8.2/argus_0.8.2_darwin_arm64.tar.gz
-tar -xzf argus_0.8.2_darwin_arm64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.3/argus_0.12.3_darwin_arm64.tar.gz
+tar -xzf argus_0.12.3_darwin_arm64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # macOS (Intel)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.8.2/argus_0.8.2_darwin_amd64.tar.gz
-tar -xzf argus_0.8.2_darwin_amd64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.3/argus_0.12.3_darwin_amd64.tar.gz
+tar -xzf argus_0.12.3_darwin_amd64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # Linux (x86_64)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.8.2/argus_0.8.2_linux_amd64.tar.gz
-tar -xzf argus_0.8.2_linux_amd64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.3/argus_0.12.3_linux_amd64.tar.gz
+tar -xzf argus_0.12.3_linux_amd64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # Linux (ARM64 / Graviton / Raspberry Pi)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.8.2/argus_0.8.2_linux_arm64.tar.gz
-tar -xzf argus_0.8.2_linux_arm64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.3/argus_0.12.3_linux_arm64.tar.gz
+tar -xzf argus_0.12.3_linux_arm64.tar.gz
 sudo mv argus /usr/local/bin/
 ```
 
-### 2. Cryptographic Verification & SLSA Provenance
+### 3. Cryptographic Verification & SLSA Provenance
 
 All official Argus releases include cryptographic **SLSA v1.0 Build Provenance** and are keylessly signed via **Sigstore Cosign** using GitHub Actions OIDC identity.
 
 #### A. Verify SLSA Provenance via GitHub CLI
 ```bash
-gh attestation verify argus_v0.12.2_linux_amd64.tar.gz --repo bonjoski/argus
+gh attestation verify argus_v0.12.3_linux_amd64.tar.gz --repo bonjoski/argus
 ```
 
 #### B. Verify via Sigstore Cosign
 ```bash
 # Download checksum and Sigstore bundle files
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.2/checksums.txt
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.2/checksums.txt.sigstore.json
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.3/checksums.txt
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.3/checksums.txt.sigstore.json
 
 # Verify signature against Sigstore transparency log (Rekor / Fulcio)
 cosign verify-blob \
@@ -292,13 +293,13 @@ sha256sum -c checksums.txt --ignore-missing
 soulcaster verify --attestation argus.intoto.jsonl /usr/local/bin/argus
 ```
 
-### 3. Via Go Toolchain
+### 4. Via Go Toolchain
 
 ```bash
-go install bonjoski/argus/cmd/argus@v0.8.2
+go install github.com/bonjoski/argus/cmd/argus@v0.12.3
 ```
 
-### 4. Build from Source
+### 5. Build from Source
 
 ```bash
 git clone https://github.com/bonjoski/argus.git
@@ -406,25 +407,21 @@ The Argus shim intercepts the command, vets the package pre-flight, and halts ex
 
 To remove shims:
 ```bash
-argus shim remove
+argus shim uninstall
 ```
 
----
+### Pre-Flight Workstation Diagnostics (`argus doctor`) & Exit Codes
+```bash
+argus doctor --json --strict
+```
 
-## 💡 Core Use Cases & Recipes
-
-Every primary developer use case is backed by dedicated, copy-pasteable recipes in [**`docs/use-cases/`**](docs/use-cases/README.md):
-
-| Use Case | Scenario & Quick Recipe | Full Guide |
-| :--- | :--- | :--- |
-| **Pre-Flight Slopsquat Interception** | Block hallucinated or typosquatted packages before network download:<br/>`argus exec -- npm install <pkg>` or transparent PATH shims | [Guide](docs/use-cases/01-preflight-slopsquat-interception.md) |
-| **Offline Package Reputation Inspection** | Inspect package age, release velocity, and Quarry trust metrics:<br/>`argus inspect npm express@4.18.2` | [Guide](docs/use-cases/02-offline-package-inspection.md) |
-| **Real-Time SIEM Killswitch Daemon** | Run the local event bus to broadcast instant revocation alerts:<br/>`argus daemon start && argus ping` | [Guide](docs/use-cases/03-siem-killswitch-daemon.md) |
-| **Automated CI/CD Supply Chain Gate** | Audit dependency updates in pull requests within GitHub Actions:<br/>`argus diff --manifest package.json --fail-on-risk=HIGH` | [Guide](docs/use-cases/04-cicd-supply-chain-gate.md) |
-| **AI Slopsquatting & Deadbugz MCP Defense** | Intercept synthetic AI package hallucinations, high-entropy slop, and Deadbugz MCP tool reflection:<br/>`argus exec -- npm install <pkg>` or `argus mcp audit` | [Guide](docs/use-cases/05-slopsquat-ai-hallucination-defense.md) |
-| **PyPI/npm Malware & Stealer-Pattern Quarry Rules** | Deterministically hard-block known malicious drops (`suki-zov`, `ceaser-baileys`) across casing/version-specifier evasion and flag stealer-like agent frameworks (`kiss-agent-framework` / env-cred + `authorized_keys`/tunnel patterns) with calm remediation to `airlock run --profile untrusted-agent` | [Rules](rules/quarry/) |
-
----
+| Code | Meaning |
+| :---: | :--- |
+| `0` | Clean / allowed verdict or successful command |
+| `1` | Runtime, network, or I/O error |
+| `2` | Invalid CLI flags, usage error, or non-interactive guard refusal |
+| `10` | Workspace poisoning or path-escape policy block |
+| `20` | Slopsquatting, malicious AST, or Quarry CRITICAL policy block |
 
 ---
 
@@ -711,7 +708,7 @@ Argus is part of a sovereign security triad engineered to protect autonomous AI 
 We welcome contributions from security researchers, language ecosystem maintainers, and agent tool developers.
 
 ### Development Prerequisites
-- Go `1.27.3+`
+- Go `1.27.5+`
 - Python `3.11+` (for architectural sentinel audits)
 - `make`
 

@@ -3,22 +3,39 @@
 > Zero-SaaS pre-flight dependency interceptor and AI slopsquatting firewall powered by Cisco Project Quarry and real-time killswitch bus.
 
 ## Core Capabilities
-- Pre-Flight AST Interception: Intercepts dependency installations before package managers access the network.
-- Zero-SaaS Heuristics: Local evaluation of package release age, version velocity, and Levenshtein typosquat similarity.
-- Cisco Project Quarry Runtime: Standardized offline package reputation and maintainer trust schemas.
-- Real-Time Killswitch Bus: Broadcasts instant SIGKILL payloads over `~/.argus/argus.sock` upon malicious package detection.
+- Pre-Flight AST Interception: Evaluates dependency installations (`npm`, `pypi`, `cargo`, `go`, `swift`, etc.) before package managers access the network.
+- Zero-SaaS Heuristics: Local evaluation of package release age, version velocity, registry provenance, and Levenshtein typosquat similarity.
+- Cisco Project Quarry Runtime: Standardized offline package reputation, malware indicators, and maintainer trust rules.
+- Workspace & Archive Hardening: Pre-open IDE/git workspace vetting (`vet-workspace`), zip-slip-confined quarantine/sanitization, and resident UDS killswitch daemon.
 
 ## CLI Usage
-- `argus audit --package <name>`: Evaluates safety and reputation of a target package name.
-- `argus scan`: Inspects workspace lockfiles for hallucinated dependencies.
-- `argus doctor`: Verifies interception shims and local reputation caches.
+- `argus vet <ecosystem> <package>`: Evaluates safety, provenance, and risk score (default threshold `50`, `--strict` warns >=30/HIGH >=60, `CRITICAL >=80`).
+- `argus vet --lockfile <path>` / `argus vet --diff`: Audits dependency lockfiles or git diffs offline/cached.
+- `argus vet-workspace <dir>`: Checks untrusted workspaces before opening (`.vscode/tasks.json`, `.mcp.json`, polyglot assets, git history).
+- `argus add <ecosystem> <package>`: Vets and installs safely (use `--force-critical --reason "..."` for explicit audit-logged override).
+- `argus scan`: Inspects repository lockfiles and manifests for slopsquatting or vulnerable dependencies.
+- `argus diff`: Audits dependency changes across git revisions.
+- `argus doctor`: Read-only check of PATH shims (`~/.argus/bin`), `~/.argus/argus.sock`, SQLite WAL cache, `.argusrc.yaml`, quarantine store, and Quarry rules (`--json`, `--strict`, `--fix`).
+- `argus shim install|status|uninstall`: Manages PATH-prepend interception wrappers.
+- `argus daemon start|status|ping|stop`: Manages the resident UDS pre-flight daemon (`~/.argus/argus.sock`).
+- `argus mirror start`: Starts an inline pre-flight registry mirror proxy.
+- `argus cache`: Inspects or clears local SQLite reputation cache (`~/.argus/cache.db`).
+- `argus policy manifest|validate`: Emits PPMS v1 manifest or validates `.argusrc.yaml`/stdin policy.
+- `argus quarantine` / `argus sanitize` / `argus sandbox` / `argus git-hook` / `argus test` / `argus version`: Quarantine, de-weaponization, sandbox isolation, git hooks, self-tests, and version provenance.
+
+## Canonical Exit Codes
+- `0`: Clean / allowed verdict or successful command.
+- `1`: Runtime, network, or I/O failure.
+- `2`: CLI usage, invalid flags, or non-interactive guard refusal (`FixForwardError` JSON on STDERR with `--json`).
+- `10`: Workspace poisoning or path-escape policy block (`vet-workspace` / `argus_vet` path escape).
+- `20`: Slopsquat, malicious AST, or Quarry CRITICAL policy block.
 
 ## Key Sockets & Paths
-- Killswitch Socket: `~/.argus/argus.sock`
-- Audit Log: `~/.argus/audit.log`
-- Documentation: README.md & AGENTS.md
+- Killswitch Socket: `~/.argus/argus.sock` (`0600`)
+- Reputation Cache: `~/.argus/cache.db` (SQLite WAL)
+- Audit Log: `~/.argus/audit.log` (`0600`, `O_NOFOLLOW`)
+- Documentation: `README.md` & `AGENTS.md`
 
-
-## Paved-Road Integration (`2026-11-22`: Spellchecker UX, `argus mcp` & `BLPR-v1`)
-- Progressive disclosure: `argus explain [topic] [--json]` & calm Levenshtein `Did you mean?` Fix-Forward UX
-- Canonical MCP server (`UB-MCP-v1`): `argus mcp` exposes `argus_vet` (`command`, `manifest_path`, `workspace`, `strict`, `session_id`, `emit_receipt`) returning structured `FixForwardError` (`exit_code: 20` on slopsquat/malicious AST, `10` on path escape) with allowlisted `self_heal` suggestions and signed `BLPR-v1` receipts (`stage: "scaffolding_deps"`).
+## Paved-Road Integration (`UB-CLI-v2`, `argus mcp` & `BLPR-v1`)
+- Progressive disclosure: `argus explain [topic] [--json]` & calm Levenshtein `Did you mean?` Fix-Forward UX.
+- Canonical MCP server (`UB-MCP-v1`): `argus mcp` exposes `argus_vet` (`command`, `manifest_path`, `workspace`, `strict`, `session_id`, `emit_receipt`) returning structured `FixForwardError` (`exit_code: 20` on slopsquat/malicious AST, `10` on path escape) and signed `BLPR-v1` receipts (`stage: "scaffolding_deps"`).

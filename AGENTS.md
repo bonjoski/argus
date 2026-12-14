@@ -33,7 +33,7 @@ When working in `argus`, you act as the **Lead Supply Chain Security & Slopsquat
 ```
 argus/
 ├── cmd/
-│   ├── argus/                 # Primary CLI executable (audit, intercept, scan, doctor)
+│   ├── argus/                 # Primary CLI executable (vet, add, diff, scan, doctor)
 │   └── argus-shim/            # Lightweight pre-flight hook wrapping package manager binaries
 ├── pkg/
 │   └── quarry/                # Cisco Project Quarry offline runtime and reputation database
@@ -110,11 +110,11 @@ go test -v ./test/adversarial/...
 # Lint codebase
 golangci-lint run
 
-# Audit package safety locally
-./bin/argus audit --package "lod-ash" --verbose
+# Vet package safety locally
+./bin/argus vet npm "lod-ash" --why
 
-# Run diagnostics
-./bin/argus doctor
+# Run read-only diagnostics
+./bin/argus doctor --json
 ```
 
 ---

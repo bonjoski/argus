@@ -101,6 +101,7 @@ func init() {
 	rootCmd.AddCommand(newAddCmd())
 	rootCmd.AddCommand(newDiffCmd())
 	rootCmd.AddCommand(newScanCmd())
+	rootCmd.AddCommand(newDoctorCmd())
 	rootCmd.AddCommand(newCacheCmd())
 	rootCmd.AddCommand(newShimCmd())
 	rootCmd.AddCommand(newDaemonCmd())
