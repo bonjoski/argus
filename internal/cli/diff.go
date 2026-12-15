@@ -31,7 +31,7 @@ var (
 func newDiffCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "diff [workdir]",
-		Short: "Inspect git diff (working tree or staged) and vet newly introduced source imports",
+		Short: "Inspect working-tree or staged git diffs for weaponized traps and new imports",
 		Long: `Argus Diff parses git diff changes across Python, JavaScript/TypeScript, and Go,
 extracts added import statements, normalizes them to registry distribution packages,
 and verifies provenance before commit.`,

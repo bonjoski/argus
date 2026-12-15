@@ -19,6 +19,7 @@ import (
 	"bonjoski/argus/internal/heuristics"
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/policy"
+	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/service"
 	"bonjoski/argus/internal/shim"
@@ -29,6 +30,8 @@ import (
 var (
 	addForceCritical bool
 	addForceReason   string
+	addEcosystem     string
+	addDryRun        bool
 )
 
 const (
@@ -70,6 +73,8 @@ blocked package during interactive installation, pass --force-critical --reason 
 	}
 
 	attachVettingFlags(cmd, false)
+	cmd.Flags().StringVarP(&addEcosystem, "ecosystem", "e", "", "Package ecosystem (npm, pypi, cargo, go, rubygems, packagist)")
+	cmd.Flags().BoolVar(&addDryRun, "dry-run", false, "Verify pre-flight provenance and print planned install command without executing package manager")
 	cmd.Flags().BoolVar(&addForceCritical, "force-critical", false, "Override a blocked/CRITICAL package risk verdict during install (requires --reason; locally audit-logged; refused in --non-interactive unless allowlisted in .argusrc.yaml)")
 	cmd.Flags().StringVar(&addForceReason, "reason", "", "Audit-logged justification for --force-critical (minimum 8 characters)")
 
@@ -80,11 +85,18 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	defer func() {
 		addForceCritical = false
 		addForceReason = ""
+		addEcosystem = ""
+		addDryRun = false
 		_ = cmd.Flags().Set("force-critical", "false")
 		_ = cmd.Flags().Set("reason", "")
+		_ = cmd.Flags().Set("ecosystem", "")
+		_ = cmd.Flags().Set("dry-run", "false")
 	}()
 
-	tool, eco, targets := resolveToolAndTargets(args)
+	tool, eco, targets, resolveErr := resolveToolAndTargetsWithFlag(args, addEcosystem)
+	if resolveErr != nil {
+		return resolveErr
+	}
 	if len(targets) == 0 {
 		return fmt.Errorf("no package targets specified to install")
 	}
@@ -95,17 +107,19 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	}
 
 	// 1. Pre-Flight Vetting Phase
-	bannerStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("#FAFAFA")).
-		Background(lipgloss.Color("#5A56E0")).
-		Padding(0, 1)
+	if !quietOutput && !jsonOutput {
+		bannerStyle := lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#FAFAFA")).
+			Background(lipgloss.Color("#5A56E0")).
+			Padding(0, 1)
 
-	fmt.Printf("%s Vetting %d dependency target(s) for %s...\n\n",
-		bannerStyle.Render("ARGUS PRE-FLIGHT"),
-		len(targets),
-		eco,
-	)
+		fmt.Fprintf(cmd.OutOrStdout(), "%s Vetting %d dependency target(s) for %s...\n\n",
+			bannerStyle.Render("ARGUS PRE-FLIGHT"),
+			len(targets),
+			eco,
+		)
+	}
 
 	// Check resident daemon IPC fast-path
 	var daemonClient *daemon.Client
@@ -264,13 +278,46 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			return &cliExitError{code: 1}
 		}
 
-		fmt.Printf("  ✔ [%s] %s (risk: %d/100 %s)\n", eco, pkgName, report.TotalScore, report.RiskLevel)
+		if !quietOutput && !jsonOutput {
+			fmt.Fprintf(cmd.OutOrStdout(), "  ✔ [%s] %s (risk: %d/100 %s)\n", eco, pkgName, report.TotalScore, report.RiskLevel)
+		}
 	}
 
-	fmt.Printf("\n%s All targets verified. Invoking %s...\n\n",
-		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#00D26A")).Render("✔ SAFE TO INSTALL:"),
-		tool,
-	)
+	subCmdArgs := buildSubcommandArgs(tool, targets)
+	if addDryRun {
+		if jsonOutput {
+			payload := struct {
+				DryRun    bool            `json:"dry_run"`
+				Allowed   bool            `json:"allowed"`
+				Tool      string          `json:"tool"`
+				Ecosystem model.Ecosystem `json:"ecosystem"`
+				Targets   []string        `json:"targets"`
+				Command   []string        `json:"command"`
+			}{
+				DryRun:    true,
+				Allowed:   true,
+				Tool:      tool,
+				Ecosystem: eco,
+				Targets:   targets,
+				Command:   append([]string{tool}, subCmdArgs...),
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			return enc.Encode(payload)
+		}
+		if !quietOutput {
+			fmt.Fprintf(cmd.OutOrStdout(), "\n[DRY-RUN] All %d target(s) verified. Would execute: %s %s\n",
+				len(targets), tool, strings.Join(subCmdArgs, " "))
+		}
+		return nil
+	}
+
+	if !quietOutput && !jsonOutput {
+		fmt.Fprintf(cmd.OutOrStdout(), "\n%s All targets verified. Invoking %s...\n\n",
+			lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#00D26A")).Render("✔ SAFE TO INSTALL:"),
+			tool,
+		)
+	}
 
 	// 2. Execution Delegation Phase
 	realBinary, err := shim.FindRealBinary(tool, "")
@@ -278,7 +325,6 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to locate underlying binary %q: %w", tool, err)
 	}
 
-	subCmdArgs := buildSubcommandArgs(tool, targets)
 	runCmd := exec.CommandContext(ctx, realBinary, subCmdArgs...)
 	runCmd.Stdin = os.Stdin
 	runCmd.Stdout = os.Stdout
@@ -292,6 +338,87 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+func resolveToolAndTargetsWithFlag(args []string, ecoFlag string) (tool string, eco model.Ecosystem, targets []string, err error) {
+	unsupportedAddErr := func(targetEco model.Ecosystem) error {
+		return &ux.FixForwardError{
+			Tool:           "argus",
+			Code:           "ARGUS_UNSUPPORTED_ADD_ECOSYSTEM",
+			Summary:        fmt.Sprintf("`argus add` does not support installing %s packages directly (supported installers: npm, pypi, cargo, go, rubygems, packagist)", targetEco),
+			RemediationCmd: fmt.Sprintf("argus vet %s <package>", targetEco),
+			WhyOneLiner:    "Argus refuses to fall back to a different package manager to prevent cross-ecosystem vetting bypasses.",
+			ExitCode:       2,
+		}
+	}
+
+	if strings.TrimSpace(ecoFlag) != "" {
+		parsedEco, ok := parseEcosystemName(ecoFlag)
+		if !ok {
+			return "", "", nil, &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_UNSUPPORTED_ECOSYSTEM",
+				Summary:        fmt.Sprintf("Unsupported ecosystem %q", ecoFlag),
+				RemediationCmd: "argus add -e npm express",
+				WhyOneLiner:    "Argus only routes package installs for supported ecosystems.",
+				ExitCode:       2,
+			}
+		}
+		mappedTool, okTool := defaultToolForEcosystem(parsedEco)
+		if !okTool {
+			return "", "", nil, unsupportedAddErr(parsedEco)
+		}
+		cleaned := make([]string, 0, len(args))
+		for _, a := range args {
+			if cEco, cPkg, ok := splitColonPackageSpec(a); ok {
+				if cEco != parsedEco {
+					return "", "", nil, &ux.FixForwardError{
+						Tool:           "argus",
+						Code:           "ARGUS_ECOSYSTEM_CONFLICT",
+						Summary:        fmt.Sprintf("Conflicting ecosystems: --ecosystem %q vs %q", parsedEco, a),
+						RemediationCmd: fmt.Sprintf("argus add -e %s %s", parsedEco, cPkg),
+						WhyOneLiner:    "Ambiguous ecosystem targets fail closed.",
+						ExitCode:       2,
+					}
+				}
+				cleaned = append(cleaned, cPkg)
+			} else {
+				cleaned = append(cleaned, a)
+			}
+		}
+		return mappedTool, parsedEco, cleaned, nil
+	}
+
+	if len(args) > 0 {
+		if firstEco, firstPkg, ok := splitColonPackageSpec(args[0]); ok {
+			mappedTool, okTool := defaultToolForEcosystem(firstEco)
+			if !okTool {
+				return "", "", nil, unsupportedAddErr(firstEco)
+			}
+			cleaned := []string{firstPkg}
+			for _, a := range args[1:] {
+				if cEco, cPkg, ok2 := splitColonPackageSpec(a); ok2 {
+					if cEco != firstEco {
+						return "", "", nil, &ux.FixForwardError{
+							Tool:           "argus",
+							Code:           "ARGUS_ECOSYSTEM_CONFLICT",
+							Summary:        fmt.Sprintf("Mixed ecosystems in single add invocation (%s vs %s)", firstEco, cEco),
+							RemediationCmd: "Invoke `argus add` once per ecosystem",
+							WhyOneLiner:    "Each `argus add` invocation delegates to one package manager.",
+							ExitCode:       2,
+						}
+					}
+					cleaned = append(cleaned, cPkg)
+				} else {
+					cleaned = append(cleaned, a)
+				}
+			}
+			return mappedTool, firstEco, cleaned, nil
+		}
+	}
+
+	t, e, tgs := resolveToolAndTargets(args)
+	return t, e, tgs, nil
 }
 
 func resolveToolAndTargets(args []string) (tool string, eco model.Ecosystem, targets []string) {
@@ -379,6 +506,12 @@ func isInvocationNonInteractive(flagSet bool, getenv func(string) string, stream
 func defaultAuditLogPath(getenv func(string) string, userHome func() (string, error)) string {
 	if custom := strings.TrimSpace(getenv("ARGUS_AUDIT_LOG")); custom != "" {
 		return custom
+	}
+	if stateDir := strings.TrimSpace(getenv("ARGUS_STATE_DIR")); stateDir != "" {
+		if abs, err := procident.ValidateStateDirPath(stateDir); err == nil {
+			return filepath.Join(abs, "audit.log")
+		}
+		return ""
 	}
 	if home, err := userHome(); err == nil && home != "" {
 		return filepath.Join(home, ".argus", "audit.log")

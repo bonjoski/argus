@@ -17,12 +17,10 @@ import (
 
 // DefaultPaths returns the standard socket path, pid path, and log path for the daemon.
 func DefaultPaths() (socketPath, pidPath, logPath string, err error) {
-	home, err := os.UserHomeDir()
+	baseDir, err := procident.ResolveStateDir()
 	if err != nil {
-		return "", "", "", fmt.Errorf("failed to get user home directory: %w", err)
+		return "", "", "", err
 	}
-
-	baseDir := filepath.Join(home, ".argus")
 	if err := os.MkdirAll(baseDir, 0700); err != nil {
 		return "", "", "", fmt.Errorf("failed to create argus directory: %w", err)
 	}

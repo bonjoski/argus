@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"bonjoski/argus/internal/model"
+	"bonjoski/argus/internal/procident"
 )
 
 // QuarantineRecord captures the forensic metadata written to .meta.json.
@@ -40,13 +41,14 @@ type QuarantineStore struct {
 	mu      sync.RWMutex
 }
 
-// DefaultQuarantineDir returns the canonical default directory for the quarantine store (~/.argus/quarantine).
+// DefaultQuarantineDir returns the canonical default directory for the quarantine store
+// (ARGUS_STATE_DIR/quarantine or ~/.argus/quarantine).
 func DefaultQuarantineDir() string {
-	home, err := os.UserHomeDir()
+	stateDir, err := procident.ResolveStateDir()
 	if err != nil {
 		return filepath.Join(".", ".argus", "quarantine")
 	}
-	return filepath.Join(home, ".argus", "quarantine")
+	return filepath.Join(stateDir, "quarantine")
 }
 
 // NewQuarantineStore initializes a quarantine store backed by the specified directory.
@@ -55,8 +57,11 @@ func NewQuarantineStore(dir string) (*QuarantineStore, error) {
 		dir = DefaultQuarantineDir()
 	}
 
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create quarantine directory %s: %w", dir, err)
+	}
+	if err := procident.VerifyFileOwnerAndNotSymlink(dir); err != nil {
+		return nil, fmt.Errorf("unsafe quarantine directory %s: %w", dir, err)
 	}
 
 	return &QuarantineStore{

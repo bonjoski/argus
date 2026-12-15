@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
+	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/pkg/quarry"
 )
 
@@ -41,7 +42,9 @@ func newSimulateAttackCmd() *cobra.Command {
 				candidates := []string{
 					"rules/quarry",
 					"rules/quarry/agent_exfiltration_via_curl.yaml",
-					filepath.Join(os.Getenv("HOME"), ".argus", "rules", "quarry"),
+				}
+				if stateDir, sErr := procident.ResolveStateDir(); sErr == nil && stateDir != "" {
+					candidates = append(candidates, filepath.Join(stateDir, "rules", "quarry"))
 				}
 				for _, c := range candidates {
 					if _, err := os.Stat(c); err == nil {

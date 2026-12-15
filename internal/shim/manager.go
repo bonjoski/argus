@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"bonjoski/argus/internal/model"
+	"bonjoski/argus/internal/procident"
 )
 
 // SupportedTools lists all package manager and ephemeral runner CLI commands intercepted by Argus shims.
@@ -33,13 +34,13 @@ var SupportedTools = []string{
 	"swift",
 }
 
-// DefaultShimDir returns ~/.argus/bin.
+// DefaultShimDir returns ARGUS_STATE_DIR/bin or ~/.argus/bin.
 func DefaultShimDir() (string, error) {
-	home, err := os.UserHomeDir()
+	stateDir, err := procident.ResolveStateDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to determine user home directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, ".argus", "bin"), nil
+	return filepath.Join(stateDir, "bin"), nil
 }
 
 // ShimStatus summarizes the state of the Argus PATH shims.

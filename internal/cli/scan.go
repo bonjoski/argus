@@ -31,7 +31,7 @@ var (
 func newScanCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan <lockfile | paths...>",
-		Short: "Perform transitive provenance scan across a project lockfile or raw source AST",
+		Short: "Audit an entire project lockfile or source AST tree for risky dependencies",
 		Example: `  argus scan package-lock.json
   argus scan Cargo.lock --json
   argus scan poetry.lock --sarif

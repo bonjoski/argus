@@ -57,7 +57,7 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := os.MkdirAll(parentDir, 0700); err != nil {
 		return fmt.Errorf("failed to create socket parent directory %s: %w", parentDir, err)
 	}
-	if filepath.Base(parentDir) == ".argus" {
+	if procident.IsManagedStateDir(parentDir) {
 		if err := procident.VerifyFileOwnerAndNotSymlink(parentDir); err != nil {
 			return fmt.Errorf("unsafe socket directory %s: %w", parentDir, err)
 		}

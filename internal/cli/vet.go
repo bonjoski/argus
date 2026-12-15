@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -40,26 +41,29 @@ var (
 	vetLockfile   string
 	vetDiff       bool
 	vetCached     bool
+	vetEcosystem  string
+	vetStdin      bool
 )
 
 func newVetCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "vet [<ecosystem> <package>[@version]]",
-		Short: "Inspect package provenance, audit lockfiles, or inspect git diffs for hallucinated packages and weaponized traps",
+		Use:   "vet [<ecosystem> <package>[@version] | <ecosystem>:<package>[@version]]",
+		Short: "Vet a single package, stdin batch, lockfile, or diff before install",
 		Example: `  argus vet npm express
-  argus vet npm @angular/core@17.0.0
+  argus vet npm:express
+  argus vet -e npm @angular/core@17.0.0
   argus vet pypi requests
+  printf "npm:express\npypi:requests\n" | argus vet --stdin --json
   argus vet --lockfile package-lock.json
   argus vet --lockfile Cargo.lock --strict
-  argus vet --lockfile go.sum
-  argus vet --lockfile
   argus vet --diff
-  argus vet --diff --cached
-  argus vet --diff ./workspace --json`,
+  argus vet --diff --cached`,
 		Args: cobra.ArbitraryArgs,
 		RunE: runVet,
 	}
 
+	cmd.Flags().StringVarP(&vetEcosystem, "ecosystem", "e", "", "Package ecosystem (npm, pypi, cargo, go, rubygems, maven, packagist, nuget, pub, hex, swift)")
+	cmd.Flags().BoolVar(&vetStdin, "stdin", false, "Read newline-delimited package specs from stdin (max 1 MiB / 1000 packages)")
 	cmd.Flags().StringVar(&vetLockfile, "lockfile", "", "Audit lockfile for hallucinated packages and integrity tampering")
 	cmd.Flags().Lookup("lockfile").NoOptDefVal = "auto"
 	cmd.Flags().BoolVar(&vetDiff, "diff", false, "Inspect git diff (working tree or staged) to catch hallucinated package names and weaponized diffs")
@@ -81,6 +85,19 @@ func runVet(cmd *cobra.Command, args []string) error {
 	if err := validateThreshold(threshold); err != nil {
 		return err
 	}
+	if vetStdin {
+		if vetLockfile != "" || vetDiff || len(args) > 0 {
+			return &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_CLI_USAGE_ERROR",
+				Summary:        "`--stdin` cannot be combined with `--lockfile`, `--diff`, or positional package arguments",
+				RemediationCmd: "printf 'npm:express\\n' | argus vet --stdin",
+				WhyOneLiner:    "Batch stdin mode reads targets strictly from standard input.",
+				ExitCode:       2,
+			}
+		}
+		return runVetStdin(cmd)
+	}
 	// 1. Dispatch --lockfile
 	if vetLockfile != "" {
 		targetFile := vetLockfile
@@ -95,46 +112,18 @@ func runVet(cmd *cobra.Command, args []string) error {
 		return runVetDiff(cmd, args)
 	}
 
-	// 3. Fallback to package-specific vetting: requires exactly 2 args
-	if len(args) != 2 {
-		return fmt.Errorf("accepts 2 arg(s), received %d (Usage: argus vet <ecosystem> <package>[@version], or pass --lockfile / --diff)", len(args))
+	// 3. Fallback to package-specific vetting (<eco> <pkg>, <eco>:<pkg>, or -e <eco> <pkg>)
+	eco, rawSpec, specParseErr := parseVetSpec(args, vetEcosystem)
+	if specParseErr != nil {
+		return specParseErr
 	}
 
-	ecoStr := strings.ToLower(args[0])
-	var eco model.Ecosystem
-	switch ecoStr {
-	case "npm":
-		eco = model.EcosystemNPM
-	case "pypi", "pip", "python":
-		eco = model.EcosystemPyPI
-	case "cargo", "crates", "rust":
-		eco = model.EcosystemCargo
-	case "go", "golang":
-		eco = model.EcosystemGo
-	case "rubygems", "gem", "ruby":
-		eco = model.EcosystemRubyGems
-	case "maven", "mvn":
-		eco = model.EcosystemMaven
-	case "packagist", "composer", "php":
-		eco = model.EcosystemPackagist
-	case "nuget", "dotnet", "csharp":
-		eco = model.EcosystemNuGet
-	case "pub", "dart", "flutter":
-		eco = model.EcosystemPub
-	case "hex", "elixir", "erlang":
-		eco = model.EcosystemHex
-	case "swift", "spm", "swiftpm":
-		eco = model.EcosystemSwift
-	default:
-		return fmt.Errorf("unsupported ecosystem %q (supported: npm, pypi, cargo, go, rubygems, maven, packagist, nuget, pub, hex, swift)", ecoStr)
-	}
-
-	pkgName, version, specErr := shim.ParseAndValidatePackageSpec(eco, args[1])
+	pkgName, version, specErr := shim.ParseAndValidatePackageSpec(eco, rawSpec)
 	if specErr != nil {
-		return fmt.Errorf("blocked or invalid package specification %q: %w", args[1], specErr)
+		return fmt.Errorf("blocked or invalid package specification %q: %w", rawSpec, specErr)
 	}
 	if pkgName == "" {
-		return fmt.Errorf("invalid package specification: %s", args[1])
+		return fmt.Errorf("invalid package specification: %s", rawSpec)
 	}
 
 	ctx := cmd.Context()
@@ -210,8 +199,20 @@ func runVet(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Post-evaluation allowlist override
+	// Post-resolution author blocklist & allowlist enforcement
 	if entPolicy != nil {
+		if report.Provenance.AuthorName != "" {
+			if blocked, reason := entPolicy.MatchBlocklist(pkgName, report.Provenance.AuthorName); blocked {
+				return &ux.FixForwardError{
+					Tool:           "argus",
+					Code:           "ARGUS_POLICY_BLOCKLIST",
+					Summary:        fmt.Sprintf("POLICY BLOCK: %s", reason),
+					RemediationCmd: "Select an approved dependency permitted by `.argusrc.yaml`",
+					WhyOneLiner:    "Authors and packages on the policy blocklist are denied by workstation policy.",
+					ExitCode:       1,
+				}
+			}
+		}
 		if allowed, reason := entPolicy.MatchAllowlist(pkgName, report.Provenance.AuthorName); allowed {
 			report.TotalScore = 0
 			report.RiskLevel = model.RiskLevelLow
@@ -255,15 +256,17 @@ func runVet(cmd *cobra.Command, args []string) error {
 		report.Action = "allow"
 	}
 
-	var reporter output.Reporter = output.TTYReporter{}
-	if jsonOutput {
-		reporter = output.JSONReporter{}
-	} else if sarifOutput {
-		reporter = output.SARIFReporter{Version: Version}
-	}
+	if !quietOutput || jsonOutput || sarifOutput || isBlocked {
+		var reporter output.Reporter = output.TTYReporter{}
+		if jsonOutput {
+			reporter = output.JSONReporter{}
+		} else if sarifOutput {
+			reporter = output.SARIFReporter{Version: Version}
+		}
 
-	if err := reporter.Render(os.Stdout, report); err != nil {
-		return fmt.Errorf("rendering output failed: %w", err)
+		if err := reporter.Render(cmd.OutOrStdout(), report); err != nil {
+			return fmt.Errorf("rendering output failed: %w", err)
+		}
 	}
 
 	// Emit calm UB-CLI-v2 Fix-Forward spellchecker guidance when blocked in human-readable mode
@@ -883,4 +886,351 @@ func renderDiffVetSummary(w *os.File, modeStr string, weaponReport *gitdiff.Diff
 	} else {
 		fmt.Fprintln(w, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F8312F")).Render("⛔ Pre-flight diff inspection failed: Weaponized diff traps or hallucinated dependencies detected before microVM dispatch."))
 	}
+}
+
+const (
+	maxVetStdinBytes    = 1 << 20 // 1 MiB
+	maxVetStdinPackages = 1000
+)
+
+type stdinVetTarget struct {
+	Ecosystem model.Ecosystem
+	Name      string
+	Version   string
+}
+
+func parseVetStdinTargets(r io.Reader, ecoFlag string) ([]stdinVetTarget, error) {
+	limited := io.LimitReader(r, maxVetStdinBytes+1)
+	rawBytes, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading stdin: %w", err)
+	}
+	if len(rawBytes) > maxVetStdinBytes {
+		return nil, &ux.FixForwardError{
+			Tool:           "argus",
+			Code:           "ARGUS_STDIN_LIMIT_EXCEEDED",
+			Summary:        fmt.Sprintf("Stdin input exceeded %d byte limit", maxVetStdinBytes),
+			RemediationCmd: "Split batch into <= 1000 packages (<= 1 MiB) per invocation",
+			WhyOneLiner:    "Bounded stdin parsing prevents memory exhaustion in automated pipelines.",
+			ExitCode:       2,
+		}
+	}
+
+	scanner := bufio.NewScanner(bytes.NewReader(rawBytes))
+	scanner.Buffer(make([]byte, 0, 16*1024), 64*1024)
+	var targets []stdinVetTarget
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		eco, rawSpec, parseErr := parseVetSpec(fields, ecoFlag)
+		if parseErr != nil {
+			return nil, &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_CLI_USAGE_ERROR",
+				Summary:        fmt.Sprintf("Invalid stdin line %d (%q): %v", lineNum, ux.SanitizeTerminalText(line), parseErr),
+				RemediationCmd: "Format each stdin line as `<ecosystem> <package>`, `<ecosystem>:<package>`, or `<package>` with `-e <ecosystem>`",
+				WhyOneLiner:    "Batch vetting fails closed on ambiguous or malformed input lines.",
+				ExitCode:       2,
+			}
+		}
+		name, ver, specErr := shim.ParseAndValidatePackageSpec(eco, rawSpec)
+		if specErr != nil || name == "" {
+			return nil, &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_INVALID_PACKAGE_SPEC",
+				Summary:        fmt.Sprintf("Blocked or invalid package specification on stdin line %d (%q): %v", lineNum, ux.SanitizeTerminalText(rawSpec), specErr),
+				RemediationCmd: "Remove shell metacharacters and traversal tokens from stdin package specs",
+				WhyOneLiner:    "Argus rejects unsafe package specifiers before contacting upstream registries.",
+				ExitCode:       2,
+			}
+		}
+		targets = append(targets, stdinVetTarget{Ecosystem: eco, Name: name, Version: ver})
+		if len(targets) > maxVetStdinPackages {
+			return nil, &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_STDIN_LIMIT_EXCEEDED",
+				Summary:        fmt.Sprintf("Stdin batch exceeded maximum of %d packages", maxVetStdinPackages),
+				RemediationCmd: "Split batch into <= 1000 packages per invocation",
+				WhyOneLiner:    "Bounded batch sizes prevent upstream registry throttling and memory exhaustion.",
+				ExitCode:       2,
+			}
+		}
+	}
+	if scanErr := scanner.Err(); scanErr != nil {
+		return nil, fmt.Errorf("failed scanning stdin: %w", scanErr)
+	}
+	return targets, nil
+}
+
+func runVetStdin(cmd *cobra.Command) error {
+	targets, err := parseVetStdinTargets(cmd.InOrStdin(), vetEcosystem)
+	if err != nil {
+		return err
+	}
+
+	out := cmd.OutOrStdout()
+	entPolicy, polErr := policy.Load("")
+	if polErr != nil {
+		return &ux.FixForwardError{
+			Tool:           "argus",
+			Code:           "ARGUS_POLICY_LOAD_FAILED",
+			Summary:        fmt.Sprintf("Failed to load .argusrc.yaml policy: %v", polErr),
+			RemediationCmd: "Fix syntax errors in `.argusrc.yaml` and re-run",
+			WhyOneLiner:    "Argus fails closed rather than silently bypassing malformed enterprise policy files.",
+			ExitCode:       2,
+		}
+	}
+	effThreshold := threshold
+	effStrict := strictMode
+	if entPolicy != nil {
+		if entPolicy.Threshold > 0 && !cmd.Flags().Changed("threshold") {
+			effThreshold = entPolicy.Threshold
+		}
+		if entPolicy.Strict && !cmd.Flags().Changed("strict") {
+			effStrict = entPolicy.Strict
+		}
+	}
+	if err := validateThreshold(effThreshold); err != nil {
+		return err
+	}
+
+	if len(targets) == 0 {
+		if jsonOutput {
+			empty := struct {
+				Mode         string              `json:"mode"`
+				TotalScanned int                 `json:"total_scanned"`
+				CleanCount   int                 `json:"clean_count"`
+				WarningCount int                 `json:"warning_count"`
+				BlockedCount int                 `json:"blocked_count"`
+				Reports      []*model.RiskReport `json:"reports"`
+			}{
+				Mode:    "stdin",
+				Reports: []*model.RiskReport{},
+			}
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(empty)
+		}
+		if !quietOutput {
+			fmt.Fprintln(out, "✔ Notice: No packages provided on stdin.")
+		}
+		return nil
+	}
+
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var cacheStore cache.Store
+	if !noCache {
+		if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
+			cacheStore, _ = cache.NewSQLiteStore(dbPath)
+		}
+	}
+	if cacheStore != nil {
+		defer cacheStore.Close()
+	}
+
+	adapters := registry.DefaultAdapters()
+	vcsVerifier := vcs.NewHTTPVerifier(nil)
+	evaluator := heuristics.DefaultEngine()
+	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+
+	const workerCount = 5
+	jobs := make(chan stdinVetTarget, len(targets))
+	results := make(chan *model.RiskReport, len(targets))
+	var wg sync.WaitGroup
+	for w := 0; w < workerCount; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range jobs {
+				if entPolicy != nil {
+					if blocked, reason := entPolicy.MatchBlocklist(t.Name, ""); blocked {
+						results <- &model.RiskReport{
+							Package:         t.Name,
+							Ecosystem:       t.Ecosystem,
+							ResolvedVersion: t.Version,
+							TotalScore:      100,
+							RiskLevel:       model.RiskLevelCritical,
+							Blocked:         true,
+							Verdict:         model.VerdictBlock,
+							Action:          "block",
+							Penalties: []model.HeuristicFinding{
+								{RuleID: "POLICY-BLOCK", Name: "Enterprise Policy Blocklist", Points: 100, Description: reason, Triggered: true},
+							},
+						}
+						continue
+					}
+				}
+				var rep *model.RiskReport
+				var vErr error
+				if !noCache {
+					if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
+						dc := daemon.NewClient(defaultSock).WithTimeout(1 * time.Second)
+						if dc.Ping(ctx) == nil {
+							rep, vErr = dc.Vet(ctx, t.Ecosystem, t.Name, t.Version, false)
+						}
+					}
+				}
+				if rep == nil {
+					rep, vErr = vettingService.Vet(ctx, t.Ecosystem, t.Name, t.Version)
+				}
+				if vErr != nil || rep == nil {
+					rep = &model.RiskReport{
+						Package:         t.Name,
+						Ecosystem:       t.Ecosystem,
+						ResolvedVersion: t.Version,
+						TotalScore:      85,
+						RiskLevel:       model.RiskLevelCritical,
+						Blocked:         true,
+						Safe:            false,
+						Verdict:         model.VerdictBlock,
+						Action:          "block",
+						Penalties: []model.HeuristicFinding{
+							{
+								RuleID:      "HR-05A",
+								Name:        "Phantom / Hallucinated Package",
+								Points:      85,
+								Description: fmt.Sprintf("Failed to resolve %s package %q: %v", t.Ecosystem, t.Name, vErr),
+								Triggered:   true,
+							},
+						},
+					}
+				} else if entPolicy != nil {
+					if rep.Provenance.AuthorName != "" {
+						if blocked, reason := entPolicy.MatchBlocklist(t.Name, rep.Provenance.AuthorName); blocked {
+							rep.TotalScore = 100
+							rep.RiskLevel = model.RiskLevelCritical
+							rep.Blocked = true
+							rep.Safe = false
+							rep.Verdict = model.VerdictBlock
+							rep.Action = "block"
+							rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+								RuleID: "POLICY-BLOCK", Name: "Enterprise Policy Blocklist", Points: 100, Description: reason, Triggered: true,
+							})
+							results <- rep
+							continue
+						}
+					}
+					if allowed, reason := entPolicy.MatchAllowlist(t.Name, rep.Provenance.AuthorName); allowed {
+						rep.TotalScore = 0
+						rep.RiskLevel = model.RiskLevelLow
+						rep.Blocked = false
+						rep.Safe = true
+						rep.Verdict = model.VerdictAllow
+						rep.Action = "allow"
+						rep.Offsets = append(rep.Offsets, model.MitigatingOffsetFinding{
+							OffsetID:    "MO-POLICY",
+							Name:        "Enterprise Allowlist Exemption",
+							Credits:     100,
+							Description: reason,
+							Triggered:   true,
+						})
+					}
+				}
+				results <- rep
+			}
+		}()
+	}
+
+	for _, t := range targets {
+		jobs <- t
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+
+	var allReports []*model.RiskReport
+	var cleanCount, warningCount, blockedCount int
+	for rep := range results {
+		allReports = append(allReports, rep)
+		hasVeto := false
+		for _, p := range rep.Penalties {
+			if p.Triggered && (p.RuleID == "HR-05B" || p.RuleID == "HR-06" || p.RuleID == "HR-10" || p.RuleID == "HR-11") {
+				hasVeto = true
+				break
+			}
+		}
+		hardBlocked := rep.TotalScore >= 80 || rep.RiskLevel == model.RiskLevelCritical || rep.Provenance.IsSecurityTombstone || rep.TotalScore >= effThreshold
+		warnOrVeto := rep.RiskLevel == model.RiskLevelHigh || rep.RiskLevel == model.RiskLevelMedium || rep.TotalScore >= 30 || hasVeto
+		if hardBlocked {
+			rep.Blocked = true
+			rep.Safe = false
+			rep.Verdict = model.VerdictBlock
+			rep.Action = "block"
+			blockedCount++
+		} else if warnOrVeto {
+			if effStrict {
+				rep.Blocked = true
+				rep.Safe = false
+				rep.Verdict = model.VerdictBlock
+				rep.Action = "block"
+			} else {
+				rep.Blocked = false
+				rep.Safe = false
+				rep.Verdict = model.VerdictWarn
+				rep.Action = "warn"
+			}
+			warningCount++
+		} else {
+			rep.Blocked = false
+			rep.Safe = true
+			rep.Verdict = model.VerdictAllow
+			rep.Action = "allow"
+			cleanCount++
+		}
+	}
+
+	if jsonOutput {
+		summary := struct {
+			Mode         string              `json:"mode"`
+			TotalScanned int                 `json:"total_scanned"`
+			CleanCount   int                 `json:"clean_count"`
+			WarningCount int                 `json:"warning_count"`
+			BlockedCount int                 `json:"blocked_count"`
+			Reports      []*model.RiskReport `json:"reports"`
+		}{
+			Mode:         "stdin",
+			TotalScanned: len(allReports),
+			CleanCount:   cleanCount,
+			WarningCount: warningCount,
+			BlockedCount: blockedCount,
+			Reports:      allReports,
+		}
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(summary); err != nil {
+			return fmt.Errorf("failed to encode stdin JSON output: %w", err)
+		}
+	} else if sarifOutput {
+		sarifRep := output.SARIFReporter{Version: Version}
+		for _, rep := range allReports {
+			if rep.TotalScore >= 30 {
+				_ = sarifRep.Render(out, rep)
+			}
+		}
+	} else if !quietOutput || blockedCount > 0 {
+		fmt.Fprintf(out, "ARGUS STDIN VET (%d packages): clean=%d warning=%d blocked=%d\n",
+			len(allReports), cleanCount, warningCount, blockedCount)
+		for _, r := range allReports {
+			if r.TotalScore >= 30 {
+				fmt.Fprintf(out, "  • [%s] %s (%d/100 %s)\n", r.Ecosystem, r.Package, r.TotalScore, r.RiskLevel)
+			}
+		}
+	}
+
+	if blockedCount > 0 {
+		return &cliExitError{code: 1}
+	}
+	if effStrict && warningCount > 0 {
+		return &cliExitError{code: 2}
+	}
+	return nil
 }

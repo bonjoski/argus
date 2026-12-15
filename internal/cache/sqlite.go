@@ -21,13 +21,13 @@ type SQLiteStore struct {
 	dbPath string
 }
 
-// DefaultCachePath returns the standard cache location in ~/.argus/cache.db.
+// DefaultCachePath returns the standard cache location in ARGUS_STATE_DIR/cache.db or ~/.argus/cache.db.
 func DefaultCachePath() (string, error) {
-	home, err := os.UserHomeDir()
+	stateDir, err := procident.ResolveStateDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get user home directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, ".argus", "cache.db"), nil
+	return filepath.Join(stateDir, "cache.db"), nil
 }
 
 // NewSQLiteStore creates or opens the SQLite database at dbPath and initializes schemas.
@@ -37,7 +37,7 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, fmt.Errorf("failed to create cache directory: %w", err)
 		}
-		if filepath.Base(dir) == ".argus" {
+		if procident.IsManagedStateDir(dir) {
 			if err := procident.VerifyFileOwnerAndNotSymlink(dir); err != nil {
 				return nil, fmt.Errorf("unsafe cache directory %s: %w", dir, err)
 			}

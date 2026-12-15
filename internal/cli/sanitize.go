@@ -135,7 +135,7 @@ and malicious binary wrappers from NPM (.tgz), Python (.tar.gz/.whl), and generi
 	}
 
 	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Destination path for cleaned archive")
-	cmd.Flags().BoolVarP(&quarantine, "quarantine", "q", false, "Store original unvetted archive in Argus Quarantine Store")
+	cmd.Flags().BoolVar(&quarantine, "quarantine", false, "Store original unvetted archive in Argus Quarantine Store")
 
 	return cmd
 }

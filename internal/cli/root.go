@@ -3,11 +3,17 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"bonjoski/argus/internal/model"
+	"bonjoski/argus/internal/policy"
+	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/internal/version"
 	"bonjoski/argus/pkg/ux"
 )
@@ -20,6 +26,9 @@ var (
 	jsonOutput     bool
 	whyOutput      bool
 	nonInteractive bool
+	quietOutput    bool
+	stateDirFlag   string
+	configFlag     string
 
 	// Scoped vetting flags bound only to vetting/interception subcommands
 	// (vet, add, diff, scan, mirror start/run) via attachVettingFlags.
@@ -83,70 +92,349 @@ var rootCmd = &cobra.Command{
 	Short: "Argus: Pre-Flight Dependency Provenance & Slopsquatting Interceptor",
 	Long: `Argus is a fast, ecosystem-agnostic, zero-SaaS CLI tool designed to inspect
 package provenance and intercept hallucinated or slopsquatted dependencies before
-they are installed by developers or autonomous AI coding agents.`,
-	Version:       version.Formatted(),
-	SilenceUsage:  true,
-	SilenceErrors: true,
+they are installed by developers or autonomous AI coding agents.
+
+Canonical Exit Codes:
+  0   Clean / allowed verdict or successful command
+  1   Runtime, network, or I/O failure
+  2   CLI usage, invalid flags, or non-interactive guard refusal
+  10  Workspace poisoning or path-escape policy block (vet-workspace / argus_vet)
+  20  Slopsquat, malicious AST, or Quarry CRITICAL policy block`,
+	Version:           version.Formatted(),
+	SilenceUsage:      true,
+	SilenceErrors:     true,
+	PersistentPreRunE: applyGlobalRuntimeFlags,
+}
+
+func applyGlobalRuntimeFlags(cmd *cobra.Command, _ []string) error {
+	if !cmd.Flags().Changed("json") && strings.EqualFold(strings.TrimSpace(os.Getenv("ARGUS_FORMAT")), "json") {
+		jsonOutput = true
+	}
+
+	rawStateDir := strings.TrimSpace(os.Getenv("ARGUS_STATE_DIR"))
+	if cmd.Flags().Changed("state-dir") {
+		rawStateDir = strings.TrimSpace(stateDirFlag)
+		if rawStateDir == "" {
+			return &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_INVALID_STATE_DIR",
+				Summary:        "Explicit `--state-dir` cannot be empty",
+				RemediationCmd: "argus --state-dir ~/.argus <command>",
+				WhyOneLiner:    "Argus fails closed rather than silently falling back when an explicit --state-dir is empty.",
+				ExitCode:       2,
+			}
+		}
+	}
+	if rawStateDir != "" {
+		resolved, err := procident.ValidateStateDirPath(rawStateDir)
+		if err != nil {
+			return &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_INVALID_STATE_DIR",
+				Summary:        fmt.Sprintf("Invalid state directory: %v", err),
+				RemediationCmd: "argus --state-dir ~/.argus <command>",
+				WhyOneLiner:    "Argus fails closed on symlinked, traversal, or foreign-owned state directories.",
+				ExitCode:       2,
+			}
+		}
+		if cmd.Flags().Changed("state-dir") {
+			_ = os.Setenv("ARGUS_STATE_DIR", resolved)
+		}
+	}
+
+	rawConfig := strings.TrimSpace(os.Getenv("ARGUS_CONFIG"))
+	if cmd.Flags().Changed("config") {
+		rawConfig = strings.TrimSpace(configFlag)
+		if rawConfig == "" {
+			return &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_CONFIG_INVALID",
+				Summary:        "Explicit `--config` cannot be empty",
+				RemediationCmd: "Provide a readable regular YAML policy file to --config",
+				WhyOneLiner:    "Argus fails closed rather than silently bypassing when an explicit --config is empty.",
+				ExitCode:       2,
+			}
+		}
+	}
+	if rawConfig != "" {
+		absCfg, err := validateExplicitConfigFile(rawConfig)
+		if err != nil {
+			return &ux.FixForwardError{
+				Tool:           "argus",
+				Code:           "ARGUS_CONFIG_INVALID",
+				Summary:        fmt.Sprintf("Invalid --config / ARGUS_CONFIG: %v", err),
+				RemediationCmd: "Provide a readable regular YAML policy file to --config / ARGUS_CONFIG",
+				WhyOneLiner:    "Argus fails closed when an explicit config path is missing, symlinked, or malformed.",
+				ExitCode:       2,
+			}
+		}
+		if cmd.Flags().Changed("config") {
+			_ = os.Setenv("ARGUS_CONFIG", absCfg)
+		}
+	}
+	return nil
+}
+
+func validateExplicitConfigFile(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("config path cannot be empty")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", fmt.Errorf("config path contains NUL byte")
+	}
+	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", fmt.Errorf("config path %q must not contain '..' traversal segments", raw)
+		}
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", err
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("refusing symlink or non-regular file %s", abs)
+	}
+	if _, err := policy.Load(abs); err != nil {
+		return "", err
+	}
+	return abs, nil
 }
 
 func init() {
 	if Version != "" && (Version != version.Version || GitCommit != "none" || BuildDate != "unknown") {
 		rootCmd.Version = fmt.Sprintf("%s (commit: %s, built: %s)", Version, GitCommit, BuildDate)
 	}
-	rootCmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output results in JSON format")
+	rootCmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output results in JSON format (or set ARGUS_FORMAT=json)")
 	rootCmd.PersistentFlags().BoolVar(&whyOutput, "why", false, "Show progressive disclosure explanation, Quarry signals, and CWE/OWASP references")
 	rootCmd.PersistentFlags().BoolVar(&nonInteractive, "non-interactive", false, "Disable interactive TTY prompts and enforce fail-closed automation guards")
+	rootCmd.PersistentFlags().BoolVarP(&quietOutput, "quiet", "q", false, "Suppress non-error informational output")
+	rootCmd.PersistentFlags().StringVar(&stateDirFlag, "state-dir", "", "Override Argus state directory (default ~/.argus; env ARGUS_STATE_DIR)")
+	rootCmd.PersistentFlags().StringVar(&configFlag, "config", "", "Override policy config file path (env ARGUS_CONFIG)")
 
-	rootCmd.AddCommand(newVetCmd())
-	rootCmd.AddCommand(newAddCmd())
-	rootCmd.AddCommand(newDiffCmd())
-	rootCmd.AddCommand(newScanCmd())
-	rootCmd.AddCommand(newDoctorCmd())
-	rootCmd.AddCommand(newCacheCmd())
-	rootCmd.AddCommand(newShimCmd())
-	rootCmd.AddCommand(newDaemonCmd())
-	rootCmd.AddCommand(newMirrorCmd())
-	rootCmd.AddCommand(newSanitizeCmd())
-	rootCmd.AddCommand(newQuarantineCmd())
-	rootCmd.AddCommand(newSandboxCmd())
-	rootCmd.AddCommand(newTestCmd())
-	rootCmd.AddCommand(newExplainCmd())
-	rootCmd.AddCommand(newMCPCmd())
-	rootCmd.AddCommand(newPolicyCmd())
-	rootCmd.AddCommand(newVetWorkspaceCmd())
-	rootCmd.AddCommand(newGitHookCmd())
-	rootCmd.AddCommand(&cobra.Command{
+	rootCmd.AddGroup(
+		&cobra.Group{ID: "start", Title: "Start Here:"},
+		&cobra.Group{ID: "git", Title: "Git & Workspace:"},
+		&cobra.Group{ID: "policy", Title: "Agent & Policy:"},
+		&cobra.Group{ID: "daemon", Title: "Daemon & Cache:"},
+	)
+
+	addGrouped := func(groupID string, c *cobra.Command) {
+		c.GroupID = groupID
+		rootCmd.AddCommand(c)
+	}
+
+	addGrouped("start", newVetCmd())
+	addGrouped("start", newAddCmd())
+	addGrouped("start", newDoctorCmd())
+	addGrouped("start", newExplainCmd())
+	addGrouped("start", &cobra.Command{
 		Use:   "version",
 		Short: "Print the version number of argus",
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Println(rootCmd.Version)
 		},
 	})
+
+	addGrouped("git", newScanCmd())
+	addGrouped("git", newDiffCmd())
+	addGrouped("git", newVetWorkspaceCmd())
+	addGrouped("git", newGitHookCmd())
+	addGrouped("git", newQuarantineCmd())
+	addGrouped("git", newSanitizeCmd())
+	addGrouped("git", newSandboxCmd())
+
+	addGrouped("policy", newMCPCmd())
+	addGrouped("policy", newPolicyCmd())
+	addGrouped("policy", newTestCmd())
+
+	addGrouped("daemon", newDaemonCmd())
+	addGrouped("daemon", newShimCmd())
+	addGrouped("daemon", newMirrorCmd())
+	addGrouped("daemon", newCacheCmd())
+
+	attachFlagErrorHandlers(rootCmd)
+}
+
+type cobraFlagUsageError struct {
+	err error
+}
+
+func (e *cobraFlagUsageError) Error() string { return e.err.Error() }
+func (e *cobraFlagUsageError) Unwrap() error { return e.err }
+
+func attachFlagErrorHandlers(cmd *cobra.Command) {
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return &cobraFlagUsageError{err: err}
+	})
+	for _, sub := range cmd.Commands() {
+		attachFlagErrorHandlers(sub)
+	}
+}
+
+func isCobraUsageError(err error) bool {
+	var flagErr *cobraFlagUsageError
+	if errors.As(err, &flagErr) {
+		return true
+	}
+	msg := err.Error()
+	for _, prefix := range []string{
+		"unknown command ",
+		"unknown flag:",
+		"unknown shorthand flag:",
+		"accepts ",
+		"requires at least ",
+		"requires at most ",
+		"required flag(s) ",
+	} {
+		if strings.HasPrefix(msg, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func Execute() {
+	os.Exit(executeArgs(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func executeArgs(args []string, stdout, stderr io.Writer) int {
+	rootCmd.SetArgs(args)
+	rootCmd.SetOut(stdout)
+	rootCmd.SetErr(stderr)
+
+	wantJSON := jsonOutput || strings.EqualFold(strings.TrimSpace(os.Getenv("ARGUS_FORMAT")), "json") || hasFlagToken(args, "--json")
+	wantWhy := whyOutput || hasFlagToken(args, "--why")
+
 	if err := rootCmd.Execute(); err != nil {
 		var exitErr *cliExitError
 		if errors.As(err, &exitErr) {
 			if exitErr.msg != "" {
-				fmt.Fprintf(os.Stderr, "Error: %s\n", exitErr.msg)
+				fmt.Fprintf(stderr, "Error: %s\n", exitErr.msg)
 			}
 			code := exitErr.code
 			if code == 0 {
 				code = 1
 			}
-			os.Exit(code)
+			return code
 		}
 		var ffe *ux.FixForwardError
 		if errors.As(err, &ffe) {
-			_ = ffe.Render(os.Stderr, jsonOutput, whyOutput)
+			_ = ffe.Render(stderr, wantJSON, wantWhy)
 			code := ffe.ExitCode
 			if code == 0 {
 				code = 1
 			}
-			os.Exit(code)
+			return code
 		}
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+
+		if isCobraUsageError(err) {
+			usageFFE := buildCobraUsageFixForwardError(rootCmd, err)
+			_ = usageFFE.Render(stderr, wantJSON, wantWhy)
+			return 2
+		}
+
+		if wantJSON {
+			runtimeFFE := &ux.FixForwardError{
+				Tool:     "argus",
+				Code:     "ARGUS_RUNTIME_ERROR",
+				Summary:  err.Error(),
+				ExitCode: 1,
+			}
+			_ = runtimeFFE.Render(stderr, true, wantWhy)
+		} else {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+		}
+		return 1
 	}
+	return 0
+}
+
+func hasFlagToken(args []string, flagName string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == flagName || strings.HasPrefix(a, flagName+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+var unknownCmdRe = regexp.MustCompile(`unknown command "([^"]+)"`)
+
+func buildCobraUsageFixForwardError(root *cobra.Command, err error) *ux.FixForwardError {
+	msg := err.Error()
+	remediation := "argus --help"
+	summary := msg
+
+	if m := unknownCmdRe.FindStringSubmatch(msg); len(m) == 2 {
+		bad := m[1]
+		bestCmd := ""
+		bestDist := 999
+		for _, c := range root.Commands() {
+			if c.Hidden {
+				continue
+			}
+			d := cliLevenshtein(strings.ToLower(bad), strings.ToLower(c.Name()))
+			if d <= 2 && d < bestDist {
+				bestDist = d
+				bestCmd = c.Name()
+			}
+		}
+		if bestCmd != "" {
+			summary = fmt.Sprintf("%s (Did you mean `argus %s`?)", msg, bestCmd)
+			remediation = fmt.Sprintf("argus %s --help", bestCmd)
+		}
+	}
+
+	return &ux.FixForwardError{
+		Tool:           "argus",
+		Code:           "ARGUS_CLI_USAGE_ERROR",
+		Summary:        summary,
+		RemediationCmd: remediation,
+		WhyOneLiner:    "Run `argus --help` or `argus <command> --help` for valid subcommands and flags.",
+		ExitCode:       2,
+	}
+}
+
+func cliLevenshtein(a, b string) int {
+	r1, r2 := []rune(a), []rune(b)
+	n, m := len(r1), len(r2)
+	if n == 0 {
+		return m
+	}
+	if m == 0 {
+		return n
+	}
+	dp := make([]int, m+1)
+	for j := 0; j <= m; j++ {
+		dp[j] = j
+	}
+	for i := 1; i <= n; i++ {
+		prev := dp[0]
+		dp[0] = i
+		for j := 1; j <= m; j++ {
+			tmp := dp[j]
+			cost := 0
+			if r1[i-1] != r2[j-1] {
+				cost = 1
+			}
+			best := dp[j-1] + 1
+			if dp[j]+1 < best {
+				best = dp[j] + 1
+			}
+			if prev+cost < best {
+				best = prev + cost
+			}
+			dp[j] = best
+			prev = tmp
+		}
+	}
+	return dp[m]
 }

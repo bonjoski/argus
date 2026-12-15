@@ -13,17 +13,17 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"bonjoski/argus/internal/procident"
 )
 
 // DefaultMirrorPaths returns standard pid, log, and state paths for the mirror proxy.
 func DefaultMirrorPaths() (pidPath, logPath, statePath string, err error) {
-	home, err := os.UserHomeDir()
+	baseDir, err := procident.ResolveStateDir()
 	if err != nil {
-		return "", "", "", fmt.Errorf("failed to get user home directory: %w", err)
+		return "", "", "", err
 	}
-
-	baseDir := filepath.Join(home, ".argus")
-	if err := os.MkdirAll(baseDir, 0755); err != nil {
+	if err := os.MkdirAll(baseDir, 0700); err != nil {
 		return "", "", "", fmt.Errorf("failed to create argus directory: %w", err)
 	}
 

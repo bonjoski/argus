@@ -9,12 +9,13 @@
 - Workspace & Archive Hardening: Pre-open IDE/git workspace vetting (`vet-workspace`), zip-slip-confined quarantine/sanitization, and resident UDS killswitch daemon.
 
 ## CLI Usage
-- `argus vet <ecosystem> <package>`: Evaluates safety, provenance, and risk score (default threshold `50`, `--strict` warns >=30/HIGH >=60, `CRITICAL >=80`).
+- `argus vet <ecosystem> <package>` / `argus vet <ecosystem>:<package>` / `argus vet -e <ecosystem> <package>`: Evaluates safety, provenance, and risk score (default threshold `50`, `--strict` warns >=30/HIGH >=60, `CRITICAL >=80`).
+- `argus vet --stdin [--ecosystem <eco>]`: Batch-vets newline-delimited specs from stdin (max 1 MiB / 1000 packages).
 - `argus vet --lockfile <path>` / `argus vet --diff`: Audits dependency lockfiles or git diffs offline/cached.
 - `argus vet-workspace <dir>`: Checks untrusted workspaces before opening (`.vscode/tasks.json`, `.mcp.json`, polyglot assets, git history).
-- `argus add <ecosystem> <package>`: Vets and installs safely (use `--force-critical --reason "..."` for explicit audit-logged override).
-- `argus scan`: Inspects repository lockfiles and manifests for slopsquatting or vulnerable dependencies.
-- `argus diff`: Audits dependency changes across git revisions.
+- `argus add <ecosystem> <package>` / `argus add <ecosystem>:<package>`: Vets and installs safely (supports `--dry-run`, `-q/--quiet`, and `--force-critical --reason "..."` for explicit audit-logged override).
+- `argus scan`: Audits an entire project lockfile or source AST tree for slopsquatting or vulnerable dependencies.
+- `argus diff`: Inspects working-tree or staged git diffs for weaponized traps and newly added imports.
 - `argus doctor`: Read-only check of PATH shims (`~/.argus/bin`), `~/.argus/argus.sock`, SQLite WAL cache, `.argusrc.yaml`, quarantine store, and Quarry rules (`--json`, `--strict`, `--fix`).
 - `argus shim install|status|uninstall`: Manages PATH-prepend interception wrappers.
 - `argus daemon start|status|ping|stop`: Manages the resident UDS pre-flight daemon (`~/.argus/argus.sock`).
@@ -22,6 +23,12 @@
 - `argus cache`: Inspects or clears local SQLite reputation cache (`~/.argus/cache.db`).
 - `argus policy manifest|validate`: Emits PPMS v1 manifest or validates `.argusrc.yaml`/stdin policy.
 - `argus quarantine` / `argus sanitize` / `argus sandbox` / `argus git-hook` / `argus test` / `argus version`: Quarantine, de-weaponization, sandbox isolation, git hooks, self-tests, and version provenance.
+
+## Global Isolation & Output Flags
+- `--state-dir` / `ARGUS_STATE_DIR`: Isolates cache, daemon socket, quarantine, shims, and audit log per worktree (`0700`, non-symlink).
+- `--config` / `ARGUS_CONFIG`: Explicit policy YAML path (fails closed with exit `2` if missing, symlinked, or malformed).
+- `--json` / `ARGUS_FORMAT=json`: Emits machine-readable JSON on stdout and `UB-CLI-v2` `FixForwardError` JSON on stderr.
+- `-q` / `--quiet`: Suppresses non-error informational output.
 
 ## Canonical Exit Codes
 - `0`: Clean / allowed verdict or successful command.

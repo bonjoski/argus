@@ -214,11 +214,11 @@ func checkArgusShims(fix bool, fixes *[]string) DoctorCheck {
 }
 
 func checkArgusDaemonSocket() DoctorCheck {
-	home, err := os.UserHomeDir()
+	stateDir, err := procident.ResolveStateDir()
 	if err != nil {
-		return DoctorCheck{ID: "daemon-socket", Status: "FAIL", Detail: fmt.Sprintf("Failed to resolve home directory: %v", err)}
+		return DoctorCheck{ID: "daemon-socket", Status: "FAIL", Detail: fmt.Sprintf("Failed to resolve state directory: %v", err)}
 	}
-	sockPath := filepath.Join(home, ".argus", "argus.sock")
+	sockPath := filepath.Join(stateDir, "argus.sock")
 	fi, lErr := os.Lstat(sockPath)
 	if os.IsNotExist(lErr) {
 		return DoctorCheck{

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"bonjoski/argus/internal/procident"
 )
 
 // Policy represents the enterprise configuration defined in .argusrc.yaml.
@@ -60,8 +62,33 @@ func DefaultPolicy() *Policy {
 	}
 }
 
-// DiscoverPolicyFile searches current working directory, upward tree, and ~/.argus/config.yaml.
+// DiscoverPolicyFile searches ARGUS_CONFIG, current working directory, upward tree,
+// and <state_dir>/config.yaml (ARGUS_STATE_DIR or ~/.argus).
+// Fails closed if ARGUS_CONFIG is explicitly set to a missing, symlinked, or non-regular file.
 func DiscoverPolicyFile(startDir string) (string, error) {
+	if explicit := strings.TrimSpace(os.Getenv("ARGUS_CONFIG")); explicit != "" {
+		if strings.ContainsRune(explicit, 0) {
+			return "", fmt.Errorf("ARGUS_CONFIG contains NUL byte")
+		}
+		for _, seg := range strings.FieldsFunc(explicit, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return "", fmt.Errorf("ARGUS_CONFIG %q must not contain '..' traversal segments", explicit)
+			}
+		}
+		abs, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve ARGUS_CONFIG %q: %w", explicit, err)
+		}
+		fi, lErr := os.Lstat(abs)
+		if lErr != nil {
+			return "", fmt.Errorf("explicit ARGUS_CONFIG %q unreadable: %w", abs, lErr)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("refusing symlink or non-regular ARGUS_CONFIG %q", abs)
+		}
+		return abs, nil
+	}
+
 	if startDir == "" {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -88,10 +115,10 @@ func DiscoverPolicyFile(startDir string) (string, error) {
 		curr = parent
 	}
 
-	// Fallback to global user config
-	if home, err := os.UserHomeDir(); err == nil {
-		globalConfig := filepath.Join(home, ".argus", "config.yaml")
-		if fi, err := os.Stat(globalConfig); err == nil && !fi.IsDir() {
+	// Fallback to global user config inside active state directory
+	if stateDir, err := procident.ResolveStateDir(); err == nil && stateDir != "" {
+		globalConfig := filepath.Join(stateDir, "config.yaml")
+		if fi, err := os.Lstat(globalConfig); err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() {
 			return globalConfig, nil
 		}
 	}
@@ -104,8 +131,17 @@ func Load(path string) (*Policy, error) {
 	if path == "" {
 		var err error
 		path, err = DiscoverPolicyFile("")
-		if err != nil || path == "" {
+		if err != nil {
+			return nil, err
+		}
+		if path == "" {
 			return DefaultPolicy(), nil
+		}
+	}
+
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("refusing symlink or non-regular policy file %s", path)
 		}
 	}
 
