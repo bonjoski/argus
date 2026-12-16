@@ -1,0 +1,11 @@
+controls:
+  - match: Redactor.FailClosedWireGuard
+    badge: secret_redaction
+  - match: Redactor.Redact
+    badge: secret_redaction
+  - match: epvp.decodePolicyObject
+    badge: input_validation
+  - match: epvp.checkUnknownAndRequired
+    badge: input_validation
+  - match: SemanticDiffAuditor.AuditDiffStream
+    badge: input_validation
