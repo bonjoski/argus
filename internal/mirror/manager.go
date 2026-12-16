@@ -76,6 +76,7 @@ func StartBackgroundMirror(execPath string, port int, upstreamNPM, upstreamPyPI 
 		args = append(args, "--strict")
 	}
 
+	// Detached background mirror must outlive the launcher call; bounded readiness poll reaps timed-out startups below.
 	cmd := exec.Command(execPath, args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -100,6 +101,11 @@ func StartBackgroundMirror(execPath string, port int, upstreamNPM, upstreamPyPI 
 				return nil
 			}
 		}
+	}
+
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
 	}
 
 	return fmt.Errorf("mirror proxy failed to start within timeout (check logs at %s)", logPath)

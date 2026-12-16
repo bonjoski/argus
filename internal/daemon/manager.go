@@ -61,6 +61,7 @@ func StartBackgroundDaemon(execPath, socketPath, pidPath, logPath string) error 
 	}
 	defer logFile.Close()
 
+	// Detached background daemon must outlive the launcher call; bounded readiness poll reaps timed-out startups below.
 	cmd := exec.Command(execPath, "daemon", "run", "--socket", socketPath, "--pid-file", pidPath)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -80,6 +81,11 @@ func StartBackgroundDaemon(execPath, socketPath, pidPath, logPath string) error 
 			return nil
 		}
 		checkCancel()
+	}
+
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
 	}
 
 	return fmt.Errorf("daemon failed to start within timeout (check logs at %s)", logPath)

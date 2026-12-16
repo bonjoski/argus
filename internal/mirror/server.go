@@ -210,7 +210,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/", s.handleRoot)
 
 	s.httpServer = &http.Server{
-		Handler:      mux,
+		Handler:      s.securityMiddleware(mux),
 		ReadTimeout:  s.cfg.ReadTimeout,
 		WriteTimeout: s.cfg.WriteTimeout,
 		IdleTimeout:  s.cfg.IdleTimeout,
@@ -322,6 +322,10 @@ func (s *Server) handleUniversalProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ecoStr := segments[0]
+	if strings.ContainsAny(ecoStr, " \t\r\n") || !strings.HasPrefix(rest, ecoStr) {
+		http.Error(w, "invalid ecosystem in proxy path", http.StatusBadRequest)
+		return
+	}
 	eco, ok := ParseEcosystem(ecoStr)
 	if !ok {
 		http.Error(w, fmt.Sprintf("unsupported ecosystem: %s", ecoStr), http.StatusBadRequest)
@@ -453,14 +457,171 @@ func (s *Server) blockRequest(w http.ResponseWriter, eco model.Ecosystem, pkgNam
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// proxyRequest transparently streams the HTTP request to upstream registry.
-func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, upstreamBase, strippedPath string) {
-	targetURL := strings.TrimRight(upstreamBase, "/") + strippedPath
-	if r.URL.RawQuery != "" {
-		targetURL += "?" + r.URL.RawQuery
+// securityMiddleware enforces loopback Host/Origin/Sec-Fetch-Site DNS-rebinding defenses.
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+
+		if !isAllowedMirrorHostHeader(r.Host, s.cfg.Host) {
+			http.Error(w, "Forbidden: invalid Host header (DNS rebinding blocked)", http.StatusForbidden)
+			return
+		}
+		for _, origin := range r.Header.Values("Origin") {
+			if origin != "" && !isAllowedMirrorOrigin(origin, s.cfg.Host) {
+				http.Error(w, "Forbidden: cross-origin request blocked", http.StatusForbidden)
+				return
+			}
+		}
+		for _, sfsRaw := range r.Header.Values("Sec-Fetch-Site") {
+			if sfs := strings.TrimSpace(sfsRaw); sfs != "" {
+				lower := strings.ToLower(sfs)
+				if lower != "none" && lower != "same-origin" {
+					http.Error(w, "Forbidden: cross-site browser request blocked", http.StatusForbidden)
+					return
+				}
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAllowedMirrorHostHeader(hostHeader, configuredHost string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	for i := 0; i < len(hostHeader); i++ {
+		if hostHeader[i] <= 0x20 || hostHeader[i] == 0x7f {
+			return false
+		}
 	}
 
-	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, r.Body)
+	hostOnly := hostHeader
+	if strings.HasPrefix(hostHeader, "[") {
+		h, port, err := net.SplitHostPort(hostHeader)
+		if err != nil {
+			if strings.HasSuffix(hostHeader, "]") {
+				hostOnly = strings.TrimSuffix(strings.TrimPrefix(hostHeader, "["), "]")
+			} else {
+				return false
+			}
+		} else {
+			if !isValidPortString(port) {
+				return false
+			}
+			hostOnly = h
+		}
+	} else if strings.Count(hostHeader, ":") == 1 {
+		h, port, err := net.SplitHostPort(hostHeader)
+		if err != nil || !isValidPortString(port) {
+			return false
+		}
+		hostOnly = h
+	} else if strings.Count(hostHeader, ":") > 1 {
+		// Bare IPv6 literal without port (e.g. ::1)
+		if ip := net.ParseIP(hostHeader); ip == nil {
+			return false
+		}
+	}
+
+	return isLoopbackOrConfiguredHost(hostOnly, configuredHost)
+}
+
+func isAllowedMirrorOrigin(origin, configuredHost string) bool {
+	if strings.EqualFold(strings.TrimSpace(origin), "null") {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.User != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return isLoopbackOrConfiguredHost(u.Hostname(), configuredHost)
+}
+
+func isLoopbackOrConfiguredHost(host, configuredHost string) bool {
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	if configuredHost != "" && configuredHost != "0.0.0.0" && configuredHost != "::" && strings.EqualFold(host, configuredHost) {
+		return true
+	}
+	return false
+}
+
+func isValidPortString(port string) bool {
+	if port == "" {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func validateProxyStrippedPath(strippedPath, rawQuery string) error {
+	if strippedPath == "" || !strings.HasPrefix(strippedPath, "/") {
+		return fmt.Errorf("path must start with '/'")
+	}
+	if strings.HasPrefix(strippedPath, "//") || strings.ContainsAny(strippedPath, `\?#`) {
+		return fmt.Errorf("invalid authority, query, fragment, or backslash in path")
+	}
+	for i := 0; i < len(strippedPath); i++ {
+		c := strippedPath[i]
+		if c < 0x20 || c == 0x7f {
+			return fmt.Errorf("control character in path")
+		}
+	}
+	for i := 0; i < len(rawQuery); i++ {
+		c := rawQuery[i]
+		if c < 0x20 || c == 0x7f {
+			return fmt.Errorf("control character in query")
+		}
+	}
+	for _, seg := range strings.Split(strippedPath, "/") {
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("dot path segment disallowed")
+		}
+		if decoded, err := url.PathUnescape(seg); err == nil {
+			if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, `/\`) {
+				return fmt.Errorf("encoded path traversal disallowed")
+			}
+		}
+	}
+	return nil
+}
+
+// proxyRequest transparently streams the HTTP request to upstream registry.
+func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, upstreamBase, strippedPath string) {
+	upstreamURL, err := url.Parse(upstreamBase)
+	if err != nil || (upstreamURL.Scheme != "http" && upstreamURL.Scheme != "https") || upstreamURL.Host == "" || upstreamURL.User != nil {
+		http.Error(w, "invalid upstream registry configuration", http.StatusBadGateway)
+		return
+	}
+	if err := validateProxyStrippedPath(strippedPath, r.URL.RawQuery); err != nil {
+		http.Error(w, fmt.Sprintf("invalid proxy request path: %v", err), http.StatusBadRequest)
+		return
+	}
+
+	outURL := *upstreamURL
+	outURL.Path = strings.TrimRight(upstreamURL.Path, "/") + strippedPath
+	outURL.RawPath = ""
+	outURL.RawQuery = r.URL.RawQuery
+	outURL.Fragment = ""
+	outURL.RawFragment = ""
+	if outURL.Scheme != upstreamURL.Scheme || !strings.EqualFold(outURL.Host, upstreamURL.Host) || outURL.User != nil {
+		http.Error(w, "blocked upstream authority mismatch", http.StatusBadRequest)
+		return
+	}
+
+	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, outURL.String(), r.Body)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("failed to construct upstream request: %v", err), http.StatusBadGateway)
 		return
@@ -482,10 +643,9 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, upstreamBa
 	outReq.Header.Del("Trailers")
 	outReq.Header.Del("Transfer-Encoding")
 	outReq.Header.Del("Upgrade")
+	outReq.Header.Del("Host")
 
-	if u, err := url.Parse(upstreamBase); err == nil {
-		outReq.Host = u.Host
-	}
+	outReq.Host = upstreamURL.Host
 
 	s.mu.RLock()
 	transport := s.transport

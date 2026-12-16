@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"time"
 
@@ -280,6 +281,9 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("argus shim failed to locate real binary for %s: %w", tool, err)
 	}
 
+	execCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
 	if shimSandbox || os.Getenv("ARGUS_SANDBOX") == "1" || os.Getenv("ARGUS_SANDBOX") == "true" {
 		cwd, _ := os.Getwd()
 		profile := &sandbox.Profile{
@@ -287,7 +291,7 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 			Workspace:    cwd,
 		}
 		engine := sandbox.NewEngine()
-		res, err := engine.Run(context.Background(), profile, realBinary, toolArgs...)
+		res, err := engine.Run(execCtx, profile, realBinary, toolArgs...)
 		if err != nil {
 			return fmt.Errorf("sandboxed execution failed: %w", err)
 		}
@@ -303,7 +307,14 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	execCmd := exec.Command(realBinary, toolArgs...)
+	execCmd := exec.CommandContext(execCtx, realBinary, toolArgs...)
+	execCmd.Cancel = func() error {
+		if execCmd.Process != nil {
+			return execCmd.Process.Signal(syscall.SIGTERM)
+		}
+		return nil
+	}
+	execCmd.WaitDelay = 3 * time.Second
 	execCmd.Stdin = os.Stdin
 	execCmd.Stdout = os.Stdout
 	execCmd.Stderr = os.Stderr
@@ -311,6 +322,9 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 	if err := execCmd.Run(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok {
+				if status.Signaled() {
+					os.Exit(128 + int(status.Signal()))
+				}
 				os.Exit(status.ExitStatus())
 			}
 		}

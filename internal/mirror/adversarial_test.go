@@ -64,3 +64,122 @@ func TestAdversarial_ARG04_MirrorFailsClosedOnVetErrorAndNilService(t *testing.T
 		t.Fatalf("FAIL-OPEN: upstream tarball was proxied despite Vet failure!")
 	}
 }
+
+func TestMirrorRejectsDNSRebindingHostAndOrigin(t *testing.T) {
+	srv := NewServer(Config{Host: "127.0.0.1", Port: 0})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/_argus/health", srv.handleHealth)
+	handler := srv.securityMiddleware(mux)
+
+	cases := []struct {
+		name         string
+		host         string
+		origin       string
+		secFetchSite string
+		wantCode     int
+	}{
+		{"valid_127", "127.0.0.1:8080", "", "", http.StatusOK},
+		{"valid_localhost", "localhost:8080", "http://localhost:8080", "none", http.StatusOK},
+		{"valid_ipv6_loopback", "[::1]:8080", "http://[::1]:8080", "same-origin", http.StatusOK},
+		{"rebinding_host", "evil.example:8080", "", "", http.StatusForbidden},
+		{"rebinding_suffix_trick", "127.0.0.1.evil.example:8080", "", "", http.StatusForbidden},
+		{"empty_host", "", "", "", http.StatusForbidden},
+		{"cross_origin", "127.0.0.1:8080", "https://evil.example", "", http.StatusForbidden},
+		{"null_origin", "127.0.0.1:8080", "null", "", http.StatusForbidden},
+		{"cross_site_fetch", "127.0.0.1:8080", "", "cross-site", http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/_argus/health", nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.secFetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.secFetchSite)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("%s: expected status %d, got %d (body=%q)", tc.name, tc.wantCode, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Duplicate Origin header smuggling (benign first, evil second) must fail closed.
+	multiOriginReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/_argus/health", nil)
+	multiOriginReq.Host = "127.0.0.1:8080"
+	multiOriginReq.Header.Add("Origin", "http://127.0.0.1:8080")
+	multiOriginReq.Header.Add("Origin", "https://evil.example")
+	multiOriginRec := httptest.NewRecorder()
+	handler.ServeHTTP(multiOriginRec, multiOriginReq)
+	if multiOriginRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for smuggled second Origin header, got %d", multiOriginRec.Code)
+	}
+}
+
+func TestMirrorProxyRequestBlocksAuthorityConfusionAndControlChars(t *testing.T) {
+	var upstreamHits atomic.Int64
+	var seenHost string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		seenHost = r.Host
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(Config{
+		Host:        "127.0.0.1",
+		UpstreamNPM: upstream.URL,
+	})
+	srv.SetTransport(upstream.Client().Transport)
+
+	badPaths := []string{
+		"",
+		"@evil.example/pkg",
+		"//evil.example/pkg",
+		"/\\evil.example/pkg",
+		"/pkg\r\nInjected: 1",
+		"/../etc/passwd",
+		"/%2e%2e/etc/passwd",
+		"/pkg/%2e%2e/secret",
+		"/clean-pkg?a=1",
+		"/clean-pkg#frag",
+	}
+	for _, p := range badPaths {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/npm", nil)
+		rec := httptest.NewRecorder()
+		srv.proxyRequest(rec, req, upstream.URL, p)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("path %q: expected 400 Bad Request, got %d (body=%q)", p, rec.Code, rec.Body.String())
+		}
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("FAIL-OPEN: %d malicious paths reached upstream", upstreamHits.Load())
+	}
+
+	// Control chars in RawQuery must also be rejected fail-closed.
+	badQueryReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/npm/clean-pkg", nil)
+	badQueryReq.URL.RawQuery = "a=1\x7f"
+	badQueryRec := httptest.NewRecorder()
+	srv.proxyRequest(badQueryRec, badQueryReq, upstream.URL, "/clean-pkg")
+	if badQueryRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for control char in query, got %d", badQueryRec.Code)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("FAIL-OPEN: bad query reached upstream")
+	}
+
+	// Legitimate scoped npm package (/@scope/pkg) must succeed and pin upstream Host.
+	goodReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/npm/@babel/core", nil)
+	goodRec := httptest.NewRecorder()
+	srv.proxyRequest(goodRec, goodReq, upstream.URL, "/@babel/core")
+	if goodRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for valid scoped npm path, got %d (body=%q)", goodRec.Code, goodRec.Body.String())
+	}
+	if upstreamHits.Load() != 1 || seenHost == "" || seenHost == "127.0.0.1:8080" {
+		t.Fatalf("expected upstream host pinning, hits=%d seenHost=%q", upstreamHits.Load(), seenHost)
+	}
+}
