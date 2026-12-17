@@ -10,8 +10,27 @@ permissions:
   contents: read
 
 jobs:
+  paved-road-release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: bonjoski/.github/.github/workflows/paved-road-release.yml@0c0ebc6f81e426a49840123ed2b18409f85ca020
+    with:
+      kit_ref: "0c0ebc6f81e426a49840123ed2b18409f85ca020"
+      build_command: "CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o dist/argus-linux-amd64 ./cmd/argus"
+      artifact_path: "dist/argus-linux-amd64"
+      provenance_path: "dist/argus-linux-amd64.intoto.jsonl"
+      sbom_path: "dist/argus.sbom.cdx.json"
+      go_version: "1.27.5"
+      verify_git_signature: true
+      enable_cosign: true
+      enable_github_attestation: true
+      publish_github_release: false
+
   release:
     name: Build & Publish Release
+    needs: [paved-road-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -34,6 +53,7 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Run GoReleaser
+        if: startsWith(github.ref, 'refs/tags/')
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
@@ -44,23 +64,25 @@ jobs:
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Attest Build Provenance (SLSA v1.0)
+        if: startsWith(github.ref, 'refs/tags/')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/*.tar.gz
             dist/*.zip
 
-  sbom-release:
-    needs: [release]
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    uses: bonjoski/.github/.github/workflows/bom-release.yml@221990f7fede186eea2d1a017372e8cd476cf1eb
-    with:
-      repo_slug: argus
-      kit_ref: "221990f7fede186eea2d1a017372e8cd476cf1eb"
-      verify_git_signature: true
-      enable_cosign: true
-      enable_github_attestation: true
-      publish_github_release: true
+      - name: Download verified paved-road release receipts
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: paved-road-release-receipts
+          path: dist/paved-road-receipts
+
+      - name: Publish paved-road receipts to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/paved-road-receipts/* --clobber
