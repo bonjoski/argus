@@ -222,3 +222,23 @@ func TestEngine_Typosquat_Expresss(t *testing.T) {
 		t.Errorf("expected expresss NOT to be safe")
 	}
 }
+
+func TestEngine_MO05_RefusesInconclusiveVCS(t *testing.T) {
+	engine := DefaultEngine()
+	prov := &model.PackageProvenance{
+		Name:             "some-pkg",
+		Ecosystem:        model.EcosystemNPM,
+		ResolvedVersion:  "1.2.3",
+		TotalReleases:    5,
+		FirstReleaseDate: time.Now().AddDate(0, -6, 0),
+		VCSStatus:        model.VCSStatusInconclusive,
+		IntegrityHash:    "sha512-abc",
+	}
+
+	report := engine.Evaluate(prov)
+	for _, o := range report.Offsets {
+		if o.OffsetID == "MO-05" && o.Triggered {
+			t.Errorf("MO-05 Clean Provenance Profile must NOT trigger when VCSStatus is INCONCLUSIVE")
+		}
+	}
+}

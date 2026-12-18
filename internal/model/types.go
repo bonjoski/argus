@@ -76,6 +76,7 @@ type PackageProvenance struct {
 
 	// VCS Provenance
 	RepositoryURL          string    `json:"repository_url"`
+	RepositoryDirectory    string    `json:"repository_directory,omitempty"`
 	VCSStatus              VCSStatus `json:"vcs_status"`
 	RepositoryManifestName string    `json:"repository_manifest_name"`
 	RepositoryAgeMonths    int       `json:"repository_age_months"`

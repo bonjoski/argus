@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -20,6 +21,15 @@ type Verifier interface {
 	Verify(ctx context.Context, eco model.Ecosystem, pkgName, repoURL string) (*VCSResult, error)
 }
 
+type VerifyOptions struct {
+	Directory string
+	Version   string
+}
+
+type OptionsVerifier interface {
+	VerifyWithOptions(ctx context.Context, eco model.Ecosystem, pkgName, repoURL string, opts VerifyOptions) (*VCSResult, error)
+}
+
 type VCSResult struct {
 	Status        model.VCSStatus
 	RepoURL       string
@@ -29,6 +39,7 @@ type VCSResult struct {
 	ManifestName  string
 	AgeMonths     int
 	CommitsCount  int
+	Degraded      bool
 }
 
 type HTTPVerifier struct {
@@ -36,12 +47,16 @@ type HTTPVerifier struct {
 	allowInsecureTestClient bool
 }
 
-var safeRepoSegmentRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var (
+	safeRepoSegmentRe    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	safeSubpathSegmentRe = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
+	safeGitTagVersionRe  = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
+)
 
 func NewHTTPVerifier(client *http.Client) *HTTPVerifier {
 	if client == nil {
 		return &HTTPVerifier{
-			client:                  NewSafeHTTPClient(400 * time.Millisecond),
+			client:                  NewSafeHTTPClient(800 * time.Millisecond),
 			allowInsecureTestClient: false,
 		}
 	}
@@ -56,6 +71,58 @@ func isValidRepoSegment(seg string) bool {
 		return false
 	}
 	return safeRepoSegmentRe.MatchString(seg)
+}
+
+func sanitizeRepoSubpath(raw string) (string, bool) {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return "", false
+		}
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 256 || strings.HasPrefix(s, "/") {
+		return "", false
+	}
+	s = strings.TrimSuffix(s, "/")
+	if s == "" {
+		return "", false
+	}
+	parts := strings.Split(s, "/")
+	if len(parts) == 0 || len(parts) > 8 {
+		return "", false
+	}
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." || len(p) > 128 || !safeSubpathSegmentRe.MatchString(p) {
+			return "", false
+		}
+	}
+	return strings.Join(parts, "/"), true
+}
+
+func sanitizeGitTagVersion(raw string) (string, bool) {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x20 || c == 0x7f {
+			return "", false
+		}
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 64 || s == "." || strings.Contains(s, "..") || strings.HasPrefix(s, "v") || strings.HasPrefix(s, "V") {
+		return "", false
+	}
+	if !safeGitTagVersionRe.MatchString(s) {
+		return "", false
+	}
+	return s, true
+}
+
+func escapeRelPath(relPath string) string {
+	parts := strings.Split(relPath, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
 }
 
 // NormalizeRepoURL strips prefixes like git+, ssh://, .git suffix to return a clean URL.
@@ -110,6 +177,10 @@ func NormalizeRepoURL(raw string) (scheme, host, owner, repo string, err error) 
 }
 
 func (v *HTTPVerifier) Verify(ctx context.Context, eco model.Ecosystem, pkgName, repoURL string) (*VCSResult, error) {
+	return v.VerifyWithOptions(ctx, eco, pkgName, repoURL, VerifyOptions{})
+}
+
+func (v *HTTPVerifier) VerifyWithOptions(ctx context.Context, eco model.Ecosystem, pkgName, repoURL string, opts VerifyOptions) (*VCSResult, error) {
 	if strings.TrimSpace(repoURL) == "" {
 		return &VCSResult{Status: model.VCSStatusNone}, nil
 	}
@@ -147,12 +218,12 @@ func (v *HTTPVerifier) Verify(ctx context.Context, eco model.Ecosystem, pkgName,
 	// Exact hostname matching ONLY (blocks evil-github.com / github.com.attacker.tld spoofing: ARG-05)
 	switch hostname {
 	case "github.com":
-		return v.verifyGitHub(ctx, eco, pkgName, owner, repo, result)
+		return v.verifyGitHub(ctx, eco, pkgName, owner, repo, opts, result)
 	case "gitlab.com":
-		return v.verifyGitLab(ctx, eco, pkgName, owner, repo, result)
+		return v.verifyGitLab(ctx, eco, pkgName, owner, repo, opts, result)
 	}
 
-	// Generic VCS host check: verify repository reachability AND reciprocal root manifest
+	// Generic VCS host check: verify repository reachability AND reciprocal manifest
 	req, err := http.NewRequestWithContext(ctx, "HEAD", result.RepoURL, nil)
 	if err != nil {
 		result.Status = model.VCSStatusInconclusive
@@ -163,6 +234,7 @@ func (v *HTTPVerifier) Verify(ctx context.Context, eco model.Ecosystem, pkgName,
 	resp, err := v.client.Do(req)
 	if err != nil {
 		result.Status = model.VCSStatusInconclusive
+		result.Degraded = true
 		return result, nil
 	}
 	defer resp.Body.Close()
@@ -172,33 +244,18 @@ func (v *HTTPVerifier) Verify(ctx context.Context, eco model.Ecosystem, pkgName,
 		result.Status = model.VCSStatusMissing
 		return result, nil
 	case http.StatusOK:
-		// Repository exists, but NEVER grant VCSStatusVerified (-25 pts) unless a root manifest matches pkgName!
-		manifestPath := manifestPathForEcosystem(eco, pkgName)
-		if manifestPath == "" {
-			result.Status = model.VCSStatusInconclusive
-			return result, nil
-		}
-		rawURL := fmt.Sprintf("%s/raw/HEAD/%s", result.RepoURL, manifestPath)
-		matched, foundName, found := v.fetchAndMatchManifest(ctx, eco, pkgName, rawURL, "")
-		if !found {
-			result.Status = model.VCSStatusInconclusive
-			return result, nil
-		}
-		result.ManifestFound = true
-		result.ManifestName = foundName
-		if matched {
-			result.Status = model.VCSStatusVerified
-		} else {
-			result.Status = model.VCSStatusMismatch
-		}
-		return result, nil
+		// Repository exists, but NEVER grant VCSStatusVerified (-25 pts) unless a matching manifest is found!
+		return v.verifyManifests(ctx, eco, pkgName, opts, result, "", func(ref, relPath string) string {
+			return fmt.Sprintf("%s/raw/%s/%s", result.RepoURL, url.PathEscape(ref), escapeRelPath(relPath))
+		}), nil
 	default:
 		result.Status = model.VCSStatusInconclusive
+		result.Degraded = true
 		return result, nil
 	}
 }
 
-func (v *HTTPVerifier) verifyGitHub(ctx context.Context, eco model.Ecosystem, pkgName, owner, repo string, result *VCSResult) (*VCSResult, error) {
+func (v *HTTPVerifier) verifyGitHub(ctx context.Context, eco model.Ecosystem, pkgName, owner, repo string, opts VerifyOptions, result *VCSResult) (*VCSResult, error) {
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))
 	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
 	if err != nil {
@@ -218,6 +275,7 @@ func (v *HTTPVerifier) verifyGitHub(ctx context.Context, eco model.Ecosystem, pk
 	resp, err := v.client.Do(req)
 	if err != nil {
 		result.Status = model.VCSStatusInconclusive
+		result.Degraded = true
 		return result, nil
 	}
 	defer resp.Body.Close()
@@ -229,6 +287,7 @@ func (v *HTTPVerifier) verifyGitHub(ctx context.Context, eco model.Ecosystem, pk
 
 	if resp.StatusCode != http.StatusOK {
 		result.Status = model.VCSStatusInconclusive
+		result.Degraded = true
 		return result, nil
 	}
 
@@ -242,32 +301,14 @@ func (v *HTTPVerifier) verifyGitHub(ctx context.Context, eco model.Ecosystem, pk
 		result.AgeMonths = months
 	}
 
-	// Perform strict Reciprocal Linkage Check (never grant VCSStatusVerified without a matching root manifest!)
-	manifestPath := manifestPathForEcosystem(eco, pkgName)
-	if manifestPath == "" {
-		result.Status = model.VCSStatusInconclusive
-		return result, nil
-	}
-
-	rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/HEAD/%s",
-		url.PathEscape(owner), url.PathEscape(repo), manifestPath)
-	matched, manifestName, found := v.fetchAndMatchManifest(ctx, eco, pkgName, rawURL, token)
-	if !found {
-		result.Status = model.VCSStatusInconclusive
-		return result, nil
-	}
-
-	result.ManifestFound = true
-	result.ManifestName = manifestName
-	if matched {
-		result.Status = model.VCSStatusVerified
-	} else {
-		result.Status = model.VCSStatusMismatch
-	}
-	return result, nil
+	// Perform strict Reciprocal Linkage Check (never grant VCSStatusVerified without a matching manifest!)
+	return v.verifyManifests(ctx, eco, pkgName, opts, result, token, func(ref, relPath string) string {
+		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
+			url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref), escapeRelPath(relPath))
+	}), nil
 }
 
-func (v *HTTPVerifier) verifyGitLab(ctx context.Context, eco model.Ecosystem, pkgName, owner, repo string, result *VCSResult) (*VCSResult, error) {
+func (v *HTTPVerifier) verifyGitLab(ctx context.Context, eco model.Ecosystem, pkgName, owner, repo string, opts VerifyOptions, result *VCSResult) (*VCSResult, error) {
 	projectID := url.PathEscape(owner + "/" + repo)
 	apiURL := fmt.Sprintf("https://gitlab.com/api/v4/projects/%s", projectID)
 	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
@@ -280,6 +321,7 @@ func (v *HTTPVerifier) verifyGitLab(ctx context.Context, eco model.Ecosystem, pk
 	resp, err := v.client.Do(req)
 	if err != nil {
 		result.Status = model.VCSStatusInconclusive
+		result.Degraded = true
 		return result, nil
 	}
 	defer resp.Body.Close()
@@ -290,31 +332,342 @@ func (v *HTTPVerifier) verifyGitLab(ctx context.Context, eco model.Ecosystem, pk
 	}
 	if resp.StatusCode != http.StatusOK {
 		result.Status = model.VCSStatusInconclusive
+		result.Degraded = true
 		return result, nil
 	}
 
+	return v.verifyManifests(ctx, eco, pkgName, opts, result, "", func(ref, relPath string) string {
+		return fmt.Sprintf("https://gitlab.com/%s/%s/-/raw/%s/%s",
+			url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref), escapeRelPath(relPath))
+	}), nil
+}
+
+func (v *HTTPVerifier) verifyManifests(
+	ctx context.Context,
+	eco model.Ecosystem,
+	pkgName string,
+	opts VerifyOptions,
+	result *VCSResult,
+	token string,
+	rawURLForRefAndPath func(ref, relPath string) string,
+) *VCSResult {
 	manifestPath := manifestPathForEcosystem(eco, pkgName)
 	if manifestPath == "" {
 		result.Status = model.VCSStatusInconclusive
-		return result, nil
+		return result
 	}
 
-	rawURL := fmt.Sprintf("https://gitlab.com/%s/%s/-/raw/HEAD/%s",
-		url.PathEscape(owner), url.PathEscape(repo), manifestPath)
-	matched, manifestName, found := v.fetchAndMatchManifest(ctx, eco, pkgName, rawURL, "")
+	// 1. Fetch root manifest at HEAD first (default-deny root-first invariant).
+	rootURL := rawURLForRefAndPath("HEAD", manifestPath)
+	rootBody, rootStatus, rootErr := v.fetchManifestBody(ctx, rootURL, token)
+	if rootErr != nil || (rootStatus != http.StatusOK && rootStatus != http.StatusNotFound) {
+		result.Status = model.VCSStatusInconclusive
+		result.Degraded = true
+		return result
+	}
+	if rootStatus == http.StatusNotFound {
+		result.Status = model.VCSStatusInconclusive
+		return result
+	}
+	matched, rootName, found := matchManifestBody(eco, pkgName, rootBody)
 	if !found {
 		result.Status = model.VCSStatusInconclusive
-		return result, nil
+		return result
 	}
 
 	result.ManifestFound = true
-	result.ManifestName = manifestName
+	result.ManifestName = rootName
 	if matched {
+		if eco == model.EcosystemNPM && isNPMManifestPrivate(rootBody) {
+			result.Status = model.VCSStatusInconclusive
+			return result
+		}
 		result.Status = model.VCSStatusVerified
-	} else {
-		result.Status = model.VCSStatusMismatch
+		return result
 	}
-	return result, nil
+
+	// 2. Non-npm ecosystems fail closed on root mismatch.
+	if eco != model.EcosystemNPM {
+		result.Status = model.VCSStatusMismatch
+		return result
+	}
+	rootPrivate, workspaces := parseNPMWorkspaceMeta(rootBody)
+
+	// 3. Explicit monorepo repository.directory (ONLY if allowed by root non-negated workspaces).
+	if dir, ok := sanitizeRepoSubpath(opts.Directory); ok && len(workspaces) > 0 && workspaceMatches(dir, workspaces) {
+		dirURL := rawURLForRefAndPath("HEAD", dir+"/"+manifestPath)
+		dirBody, dirStatus, dirErr := v.fetchManifestBody(ctx, dirURL, token)
+		if dirErr != nil || (dirStatus != http.StatusOK && dirStatus != http.StatusNotFound) {
+			result.Status = model.VCSStatusInconclusive
+			result.Degraded = true
+			return result
+		}
+		if dirStatus == http.StatusOK {
+			if dMatched, dName, dFound := matchManifestBody(eco, pkgName, dirBody); dFound {
+				result.ManifestName = dName
+				if dMatched && !isNPMManifestPrivate(dirBody) {
+					result.Status = model.VCSStatusVerified
+				} else {
+					result.Status = model.VCSStatusMismatch
+				}
+				return result
+			}
+		}
+	}
+
+	// 4. Bounded workspace candidate probe (max 4, filtered by workspaceMatches).
+	sawPrivateStagedEntry := false
+	if len(workspaces) > 0 {
+		for _, cand := range workspaceCandidateDirs(pkgName, workspaces, 4) {
+			candURL := rawURLForRefAndPath("HEAD", cand+"/"+manifestPath)
+			candBody, candStatus, candErr := v.fetchManifestBody(ctx, candURL, token)
+			if candErr != nil || (candStatus != http.StatusOK && candStatus != http.StatusNotFound) {
+				result.Status = model.VCSStatusInconclusive
+				result.Degraded = true
+				return result
+			}
+			if candStatus == http.StatusNotFound {
+				continue
+			}
+			cMatched, cName, cFound := matchManifestBody(eco, pkgName, candBody)
+			if !cFound {
+				continue
+			}
+			if cMatched && !isNPMManifestPrivate(candBody) {
+				result.ManifestName = cName
+				result.Status = model.VCSStatusVerified
+				return result
+			}
+			if rootPrivate && isNPMManifestPrivate(candBody) && strings.EqualFold(result.Repo, pkgName) && isStagedNameLinked(cName, pkgName, result.Owner, result.Repo) {
+				sawPrivateStagedEntry = true
+			}
+		}
+	}
+
+	// 5. Historical release tag fallback (monorepo/private root only, downgraded to INCONCLUSIVE).
+	if len(workspaces) > 0 || rootPrivate {
+		if ver, ok := sanitizeGitTagVersion(opts.Version); ok {
+			tagURL := rawURLForRefAndPath("v"+ver, manifestPath)
+			tagBody, tagStatus, tagErr := v.fetchManifestBody(ctx, tagURL, token)
+			if tagErr != nil || (tagStatus != http.StatusOK && tagStatus != http.StatusNotFound) {
+				result.Status = model.VCSStatusInconclusive
+				result.Degraded = true
+				return result
+			}
+			if tagStatus == http.StatusOK {
+				if tMatched, tName, tFound := matchManifestBody(eco, pkgName, tagBody); tFound && tMatched && !isNPMManifestPrivate(tagBody) {
+					result.ManifestName = tName
+					result.Status = model.VCSStatusInconclusive
+					return result
+				}
+			}
+		}
+	}
+
+	// 6. Build-staged private monorepo fallback (never grants VCSStatusVerified credit).
+	if sawPrivateStagedEntry {
+		result.Status = model.VCSStatusInconclusive
+		return result
+	}
+
+	// 7. Default fail-closed.
+	result.Status = model.VCSStatusMismatch
+	return result
+}
+
+func unscopedNPMName(pkgName string) string {
+	if strings.HasPrefix(pkgName, "@") {
+		if idx := strings.IndexByte(pkgName, '/'); idx >= 0 && idx+1 < len(pkgName) {
+			return pkgName[idx+1:]
+		}
+	}
+	return pkgName
+}
+
+func isStagedNameLinked(candidateName, pkgName, owner, repo string) bool {
+	if strings.EqualFold(candidateName, pkgName) {
+		return true
+	}
+	if strings.HasPrefix(candidateName, "@") {
+		if idx := strings.IndexByte(candidateName, '/'); idx > 1 && idx+1 < len(candidateName) {
+			scope := candidateName[1:idx]
+			member := candidateName[idx+1:]
+			if strings.EqualFold(member, pkgName) && (strings.EqualFold(scope, owner) || strings.EqualFold(scope, repo)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isNonPublishableDir(dir string) bool {
+	for _, seg := range strings.Split(dir, "/") {
+		switch strings.ToLower(seg) {
+		case "examples", "example", "test", "tests", "__tests__", "fixtures", "fixture", "__fixtures__",
+			"docs", "doc", "benchmarks", "benchmark", "scripts", "tools", "demo", "demos":
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeWorkspacePattern(raw string) (pat string, negated bool) {
+	p := strings.TrimSpace(raw)
+	if strings.HasPrefix(p, "!") {
+		negated = true
+		p = strings.TrimSpace(strings.TrimPrefix(p, "!"))
+	}
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimSuffix(p, "/")
+	return p, negated
+}
+
+func matchWorkspacePattern(dir, pat string) bool {
+	if pat == "" {
+		return false
+	}
+	dirLower := strings.ToLower(dir)
+	patLower := strings.ToLower(pat)
+	if strings.EqualFold(dir, pat) {
+		return true
+	}
+	if strings.HasSuffix(patLower, "/**") {
+		prefix := strings.TrimSuffix(patLower, "/**")
+		return prefix != "" && strings.HasPrefix(dirLower, prefix+"/")
+	}
+	if strings.HasSuffix(patLower, "/*") {
+		prefix := strings.TrimSuffix(patLower, "/*")
+		if prefix == "" || !strings.HasPrefix(dirLower, prefix+"/") {
+			return false
+		}
+		rest := dirLower[len(prefix)+1:]
+		return rest != "" && !strings.Contains(rest, "/")
+	}
+	if strings.ContainsAny(patLower, "*?[") {
+		ok, err := path.Match(patLower, dirLower)
+		return err == nil && ok
+	}
+	return false
+}
+
+func workspaceMatches(dir string, patterns []string) bool {
+	matchedExact := false
+	matchedWildcard := false
+	for _, raw := range patterns {
+		pat, negated := normalizeWorkspacePattern(raw)
+		if pat == "" {
+			continue
+		}
+		if matchWorkspacePattern(dir, pat) {
+			if negated {
+				return false
+			}
+			if strings.ContainsAny(pat, "*?[") {
+				matchedWildcard = true
+			} else {
+				matchedExact = true
+			}
+		}
+	}
+	if !matchedExact && !matchedWildcard {
+		return false
+	}
+	if !matchedExact && matchedWildcard && isNonPublishableDir(dir) {
+		return false
+	}
+	return true
+}
+
+func isNPMManifestPrivate(body []byte) bool {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return true
+	}
+	val, ok := raw["private"]
+	if !ok {
+		return false
+	}
+	s := strings.TrimSpace(string(val))
+	return s != "false" && s != "null"
+}
+
+func parseNPMWorkspaceMeta(body []byte) (rootPrivate bool, patterns []string) {
+	var raw struct {
+		Private    bool            `json:"private"`
+		Workspaces json.RawMessage `json:"workspaces"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return false, nil
+	}
+	rootPrivate = raw.Private
+	if len(raw.Workspaces) == 0 {
+		return rootPrivate, nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw.Workspaces, &list); err == nil {
+		return rootPrivate, list
+	}
+	var obj struct {
+		Packages []string `json:"packages"`
+	}
+	if err := json.Unmarshal(raw.Workspaces, &obj); err == nil {
+		return rootPrivate, obj.Packages
+	}
+	return rootPrivate, nil
+}
+
+func workspaceCandidateDirs(pkgName string, patterns []string, maxCandidates int) []string {
+	if maxCandidates <= 0 {
+		return nil
+	}
+	unscoped := unscopedNPMName(pkgName)
+
+	seen := make(map[string]struct{}, maxCandidates)
+	var out []string
+	add := func(raw string) {
+		if len(out) >= maxCandidates {
+			return
+		}
+		clean, ok := sanitizeRepoSubpath(raw)
+		if !ok {
+			return
+		}
+		if !workspaceMatches(clean, patterns) {
+			return
+		}
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+
+	for _, raw := range patterns {
+		if len(out) >= maxCandidates {
+			break
+		}
+		p, negated := normalizeWorkspacePattern(raw)
+		if p == "" || negated {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(p, "/**"):
+			prefix := strings.TrimSuffix(p, "/**")
+			add(prefix + "/" + unscoped)
+		case strings.HasSuffix(p, "/*"):
+			prefix := strings.TrimSuffix(p, "/*")
+			add(prefix + "/" + unscoped)
+		case !strings.ContainsAny(p, "*?["):
+			last := p
+			if idx := strings.LastIndexByte(p, '/'); idx >= 0 {
+				last = p[idx+1:]
+			}
+			if strings.EqualFold(last, unscoped) || strings.EqualFold(last, pkgName) {
+				add(p)
+			}
+		}
+	}
+	return out
 }
 
 func manifestPathForEcosystem(eco model.Ecosystem, pkgName string) string {
@@ -341,10 +694,10 @@ func manifestPathForEcosystem(eco model.Ecosystem, pkgName string) string {
 	}
 }
 
-func (v *HTTPVerifier) fetchAndMatchManifest(ctx context.Context, eco model.Ecosystem, pkgName, rawURL, token string) (matched bool, manifestName string, found bool) {
+func (v *HTTPVerifier) fetchManifestBody(ctx context.Context, rawURL, token string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
-		return false, "", false
+		return nil, 0, err
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -353,20 +706,24 @@ func (v *HTTPVerifier) fetchAndMatchManifest(ctx context.Context, eco model.Ecos
 
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return false, "", false
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return false, "", false
+		return nil, resp.StatusCode, nil
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	const maxManifestBytes = 256 * 1024
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes+1))
 	if err != nil {
-		return false, "", false
+		return nil, resp.StatusCode, err
+	}
+	if len(body) > maxManifestBytes {
+		return nil, resp.StatusCode, fmt.Errorf("manifest exceeds %d bytes limit", maxManifestBytes)
 	}
 
-	return matchManifestBody(eco, pkgName, body)
+	return body, resp.StatusCode, nil
 }
 
 func matchManifestBody(eco model.Ecosystem, pkgName string, body []byte) (matched bool, manifestName string, found bool) {

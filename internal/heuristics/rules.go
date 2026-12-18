@@ -376,8 +376,8 @@ func (o CleanProvenanceOffset) Evaluate(prov *model.PackageProvenance) (bool, ma
 	if prov.HasInstallScripts || prov.HasSuspiciousAST || prov.IsSecurityTombstone || prov.ResolvedVersion == "0.0.1-security" {
 		return false, nil
 	}
-	// VCS repository must not be spoofed, detached, or missing
-	if prov.VCSStatus == model.VCSStatusMismatch || prov.VCSStatus == model.VCSStatusNone || prov.VCSStatus == model.VCSStatusMissing {
+	// VCS repository must be reciprocally verified (never award MO-05 on INCONCLUSIVE/MISMATCH/NONE/MISSING)
+	if prov.VCSStatus != model.VCSStatusVerified {
 		return false, nil
 	}
 	// Must not be a single-version release

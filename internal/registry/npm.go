@@ -77,6 +77,7 @@ type npmVersionDoc struct {
 	Name        string            `json:"name"`
 	Version     string            `json:"version"`
 	Description string            `json:"description"`
+	Repository  any               `json:"repository"`
 	Scripts     map[string]string `json:"scripts"`
 	Dist        struct {
 		Integrity    string             `json:"integrity"`
@@ -180,8 +181,21 @@ func (a *NPMAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 		prov.HasSigstoreProvenance = true
 	}
 
-	// Parse Repository URL
-	prov.RepositoryURL = parseRepoURL(doc.Repository)
+	// Parse Repository URL and optional monorepo directory (prefer version-level over packument-level).
+	// Never pair a version-level directory with a different packument-level URL.
+	verURL, verDir := parseRepoInfo(verDoc.Repository)
+	docURL, docDir := parseRepoInfo(doc.Repository)
+	if verURL != "" {
+		prov.RepositoryURL = verURL
+		if verDir != "" {
+			prov.RepositoryDirectory = verDir
+		} else if normalizedRepoMatch(verURL, docURL) {
+			prov.RepositoryDirectory = docDir
+		}
+	} else {
+		prov.RepositoryURL = docURL
+		prov.RepositoryDirectory = docDir
+	}
 
 	// Detect npm security placeholder / tombstone packages (e.g. 0.0.1-security)
 	verDesc := verDoc.Description
@@ -241,14 +255,35 @@ func urlEncodePkg(name string) string {
 	return strings.ReplaceAll(name, "/", "%2F")
 }
 
-func parseRepoURL(repo any) string {
+func normalizedRepoMatch(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		s = strings.TrimPrefix(s, "git+")
+		s = strings.TrimSuffix(s, "/")
+		s = strings.TrimSuffix(s, ".git")
+		s = strings.TrimSuffix(s, "/")
+		return s
+	}
+	na, nb := norm(a), norm(b)
+	return na != "" && na == nb
+}
+
+func parseRepoInfo(repo any) (url string, directory string) {
 	switch v := repo.(type) {
 	case string:
-		return v
+		return v, ""
 	case map[string]any:
 		if u, ok := v["url"].(string); ok {
-			return u
+			url = u
+		}
+		if d, ok := v["directory"].(string); ok {
+			directory = d
 		}
 	}
-	return ""
+	return url, directory
+}
+
+func parseRepoURL(repo any) string {
+	u, _ := parseRepoInfo(repo)
+	return u
 }

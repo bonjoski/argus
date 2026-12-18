@@ -143,14 +143,28 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			vcsCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			vcsCtx, cancel := context.WithTimeout(ctx, 4000*time.Millisecond)
 			defer cancel()
 
-			res, vcsErr := s.vcs.Verify(vcsCtx, eco, prov.Name, prov.RepositoryURL)
+			var (
+				res    *vcs.VCSResult
+				vcsErr error
+			)
+			if ov, ok := s.vcs.(vcs.OptionsVerifier); ok {
+				res, vcsErr = ov.VerifyWithOptions(vcsCtx, eco, prov.Name, prov.RepositoryURL, vcs.VerifyOptions{
+					Directory: prov.RepositoryDirectory,
+					Version:   prov.ResolvedVersion,
+				})
+			} else {
+				res, vcsErr = s.vcs.Verify(vcsCtx, eco, prov.Name, prov.RepositoryURL)
+			}
 			if vcsErr != nil || res == nil {
 				subProbeDegraded.Store(true)
 				prov.VCSStatus = model.VCSStatusInconclusive
 				return
+			}
+			if res.Degraded {
+				subProbeDegraded.Store(true)
 			}
 			prov.VCSStatus = res.Status
 			prov.RepositoryManifestName = res.ManifestName

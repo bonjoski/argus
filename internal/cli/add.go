@@ -125,9 +125,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	var daemonClient *daemon.Client
 	if !noCache {
 		if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
-			dc := daemon.NewClient(defaultSock).WithTimeout(1 * time.Second)
-			if dc.Ping(ctx) == nil {
-				daemonClient = dc
+			pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+			if pingClient.Ping(ctx) == nil {
+				daemonClient = daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
 			}
 		}
 	}

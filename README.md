@@ -242,23 +242,23 @@ Download the latest pre-compiled binary for your operating system and architectu
 
 ```bash
 # macOS (Apple Silicon - M1/M2/M3/M4)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.7/argus_0.12.7_darwin_arm64.tar.gz
-tar -xzf argus_0.12.7_darwin_arm64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.8/argus_0.12.8_darwin_arm64.tar.gz
+tar -xzf argus_0.12.8_darwin_arm64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # macOS (Intel)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.7/argus_0.12.7_darwin_amd64.tar.gz
-tar -xzf argus_0.12.7_darwin_amd64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.8/argus_0.12.8_darwin_amd64.tar.gz
+tar -xzf argus_0.12.8_darwin_amd64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # Linux (x86_64)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.7/argus_0.12.7_linux_amd64.tar.gz
-tar -xzf argus_0.12.7_linux_amd64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.8/argus_0.12.8_linux_amd64.tar.gz
+tar -xzf argus_0.12.8_linux_amd64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # Linux (ARM64 / Graviton / Raspberry Pi)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.7/argus_0.12.7_linux_arm64.tar.gz
-tar -xzf argus_0.12.7_linux_arm64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.8/argus_0.12.8_linux_arm64.tar.gz
+tar -xzf argus_0.12.8_linux_arm64.tar.gz
 sudo mv argus /usr/local/bin/
 ```
 
@@ -268,14 +268,14 @@ All official Argus releases include cryptographic **SLSA v1.0 Build Provenance**
 
 #### A. Verify SLSA Provenance via GitHub CLI
 ```bash
-gh attestation verify argus_0.12.7_linux_amd64.tar.gz --repo bonjoski/argus
+gh attestation verify argus_0.12.8_linux_amd64.tar.gz --repo bonjoski/argus
 ```
 
 #### B. Verify via Sigstore Cosign
 ```bash
 # Download checksum and Sigstore bundle files
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.7/checksums.txt
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.7/checksums.txt.sigstore.json
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.8/checksums.txt
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.8/checksums.txt.sigstore.json
 
 # Verify signature against Sigstore transparency log (Rekor / Fulcio)
 cosign verify-blob \
@@ -296,7 +296,7 @@ soulcaster verify --attestation argus.intoto.jsonl /usr/local/bin/argus
 ### 4. Via Go Toolchain
 
 ```bash
-go install github.com/bonjoski/argus/cmd/argus@v0.12.7
+go install github.com/bonjoski/argus/cmd/argus@v0.12.8
 ```
 
 ### 5. Build from Source

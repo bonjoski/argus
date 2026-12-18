@@ -168,8 +168,9 @@ func runVet(cmd *cobra.Command, args []string) error {
 	// Fast path: Query resident daemon over IPC if running and no-cache is false
 	if !noCache {
 		if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
-			dc := daemon.NewClient(defaultSock).WithTimeout(1 * time.Second)
-			if dc.Ping(ctx) == nil {
+			pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+			if pingClient.Ping(ctx) == nil {
+				dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
 				report, err = dc.Vet(ctx, eco, pkgName, version, false)
 			}
 		}
@@ -709,8 +710,9 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 
 					if !noCache {
 						if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
-							dc := daemon.NewClient(defaultSock).WithTimeout(1 * time.Second)
-							if dc.Ping(ctx) == nil {
+							pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+							if pingClient.Ping(ctx) == nil {
+								dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
 								rep, vErr = dc.Vet(ctx, cand.Ecosystem, cand.PackageName, "", false)
 							}
 						}
@@ -1074,8 +1076,9 @@ func runVetStdin(cmd *cobra.Command) error {
 				var vErr error
 				if !noCache {
 					if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
-						dc := daemon.NewClient(defaultSock).WithTimeout(1 * time.Second)
-						if dc.Ping(ctx) == nil {
+						pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+						if pingClient.Ping(ctx) == nil {
+							dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
 							rep, vErr = dc.Vet(ctx, t.Ecosystem, t.Name, t.Version, false)
 						}
 					}
