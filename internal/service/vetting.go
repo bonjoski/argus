@@ -136,6 +136,9 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 	// 3. Stage 2: Fan-Out Parallel Probes (VCS Verification & Pre-Flight AST Inspection)
 	var wg sync.WaitGroup
 	var subProbeDegraded atomic.Bool
+	if prov.WeeklyDownloadsUnavailable {
+		subProbeDegraded.Store(true)
+	}
 
 	if prov.RepositoryURL == "" {
 		prov.VCSStatus = model.VCSStatusNone
@@ -208,9 +211,9 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 	report.LatencyMs = time.Since(start).Milliseconds()
 	report.Cached = false
 
-	// 5. Cache the Result ONLY if sub-probes did not time out / degrade on an ALLOW verdict (ARG-04)
-	isAllowOrWarn := !report.Blocked && report.TotalScore < 50 && report.RiskLevel != model.RiskLevelCritical
-	if s.cache != nil && report.ResolvedVersion != "" && !(subProbeDegraded.Load() && isAllowOrWarn) {
+	// 5. Cache the Result ONLY if sub-probes did not time out / degrade on a non-BLOCK verdict (ARG-04)
+	isNonBlocked := !report.Blocked && report.RiskLevel != model.RiskLevelCritical
+	if s.cache != nil && report.ResolvedVersion != "" && !(subProbeDegraded.Load() && isNonBlocked) {
 		_ = s.cache.SetReport(ctx, report, etag, s.defaultTTL)
 		_ = s.cache.SetProvenance(ctx, prov, etag, s.defaultTTL)
 	}

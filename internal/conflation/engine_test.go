@@ -117,4 +117,18 @@ func TestConflationEngine_AuthenticPackage(t *testing.T) {
 	if resPyPI.IsConflated {
 		t.Errorf("expected authentic requests to not be conflated, got: %+v", resPyPI)
 	}
+
+	// Canonical npm packages like "fsevents" must not be flagged as typosquats of "events"
+	for _, pkg := range []string{"fsevents", "svelte", "chokidar", "tailwindcss", "rolldown", "minimatch", "picocolors"} {
+		r := engine.Evaluate(pkg, model.EcosystemNPM)
+		if r.IsConflated {
+			t.Errorf("expected canonical npm package %q to not be conflated, got: %+v", pkg, r)
+		}
+	}
+
+	// Actual typosquat of "events" must still trigger
+	resTyposquat := engine.Evaluate("eventz", model.EcosystemNPM)
+	if !resTyposquat.IsConflated || !resTyposquat.IsTyposquat {
+		t.Errorf("expected eventz to still trigger typosquat detection, got: %+v", resTyposquat)
+	}
 }

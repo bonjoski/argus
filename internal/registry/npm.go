@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -211,8 +212,15 @@ func (a *NPMAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 	}
 
 	// Query weekly downloads in parallel or directly
-	downloads, _ := a.fetchWeeklyDownloads(ctx, pkgName)
-	prov.WeeklyDownloads = downloads
+	downloads, dlErr := a.fetchWeeklyDownloads(ctx, pkgName)
+	if dlErr != nil {
+		if ctx.Err() != nil || errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded) {
+			return nil, "", dlErr
+		}
+		prov.WeeklyDownloadsUnavailable = true
+	} else {
+		prov.WeeklyDownloads = downloads
+	}
 
 	return prov, etag, nil
 }
@@ -231,8 +239,11 @@ func (a *NPMAdapter) fetchWeeklyDownloads(ctx context.Context, pkgName string) (
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode == http.StatusNotFound {
 		return 0, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("npm downloads endpoint returned HTTP %d", resp.StatusCode)
 	}
 
 	body, err := readBoundedResponse(resp.Body, 1*1024*1024)

@@ -83,6 +83,91 @@ func TestNPMAdapter_FetchProvenance(t *testing.T) {
 	}
 }
 
+func TestNPMAdapter_WeeklyDownloadsStatusHandling(t *testing.T) {
+	npmDocJSON := `{
+		"name": "sample-pkg",
+		"dist-tags": {"latest": "1.0.0"},
+		"time": {
+			"created": "2020-01-01T00:00:00.000Z",
+			"modified": "2024-02-01T00:00:00.000Z"
+		},
+		"versions": {
+			"1.0.0": {
+				"name": "sample-pkg",
+				"version": "1.0.0",
+				"dist": {
+					"integrity": "sha512-test-hash",
+					"tarball": "https://registry.npmjs.org/sample-pkg/-/sample-pkg-1.0.0.tgz"
+				}
+			}
+		}
+	}`
+
+	for _, tc := range []struct {
+		name            string
+		downloadStatus  int
+		wantUnavailable bool
+	}{
+		{name: "HTTP 429 rate limited", downloadStatus: http.StatusTooManyRequests, wantUnavailable: true},
+		{name: "HTTP 503 unavailable", downloadStatus: http.StatusServiceUnavailable, wantUnavailable: true},
+		{name: "HTTP 404 untracked package", downloadStatus: http.StatusNotFound, wantUnavailable: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/downloads/sample-pkg" {
+					w.WriteHeader(tc.downloadStatus)
+					return
+				}
+				if r.URL.Path == "/sample-pkg" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(npmDocJSON))
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer server.Close()
+
+			adapter := NewNPMAdapter(server.Client())
+			adapter.registryURL = server.URL
+			adapter.downloadURL = server.URL + "/downloads"
+
+			prov, _, err := adapter.FetchProvenance(context.Background(), "sample-pkg", "latest")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if prov.WeeklyDownloads != 0 {
+				t.Errorf("expected WeeklyDownloads=0, got %d", prov.WeeklyDownloads)
+			}
+			if prov.WeeklyDownloadsUnavailable != tc.wantUnavailable {
+				t.Errorf("WeeklyDownloadsUnavailable = %v, want %v", prov.WeeklyDownloadsUnavailable, tc.wantUnavailable)
+			}
+		})
+	}
+
+	// Cancelled context during downloads fetch must propagate error instead of returning degraded provenance.
+	ctx, cancel := context.WithCancel(context.Background())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/downloads/sample-pkg" {
+			cancel()
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if r.URL.Path == "/sample-pkg" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(npmDocJSON))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	adapter := NewNPMAdapter(server.Client())
+	adapter.registryURL = server.URL
+	adapter.downloadURL = server.URL + "/downloads"
+	if _, _, err := adapter.FetchProvenance(ctx, "sample-pkg", "latest"); err == nil {
+		t.Fatalf("expected cancelled context during fetchWeeklyDownloads to return error")
+	}
+}
+
 func TestPyPIAdapter_FetchProvenance(t *testing.T) {
 	pypiDocJSON := `{
 		"info": {

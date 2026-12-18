@@ -64,15 +64,16 @@ type PackageProvenance struct {
 	TotalReleases     int       `json:"total_releases"`
 
 	// Ecosystem Specific Telemetry
-	WeeklyDownloads       int64    `json:"weekly_downloads"`        // npm, crates.io
-	HasInstallScripts     bool     `json:"has_install_scripts"`     // npm pre/postinstall
-	HasSigstoreProvenance bool     `json:"has_sigstore_provenance"` // npm --provenance / Sigstore OIDC
-	HasBinaryWheels       bool     `json:"has_binary_wheels"`       // PyPI wheel distributions
-	HasPEP740Attestation  bool     `json:"has_pep740_attestation"`  // PyPI digital attestation
-	InGoChecksumDB        bool     `json:"in_go_checksum_db"`       // Go sum.golang.org presence
-	HasSuspiciousAST      bool     `json:"has_suspicious_ast"`      // Pre-flight static script inspector
-	SuspiciousFindings    []string `json:"suspicious_findings,omitempty"`
-	IsSecurityTombstone   bool     `json:"is_security_tombstone"` // npm 0.0.1-security / registry revoked placeholder
+	WeeklyDownloads            int64    `json:"weekly_downloads"`                       // npm, crates.io
+	WeeklyDownloadsUnavailable bool     `json:"weekly_downloads_unavailable,omitempty"` // true when downloads endpoint failed/rate-limited (429/403/5xx/err)
+	HasInstallScripts          bool     `json:"has_install_scripts"`                    // npm pre/postinstall
+	HasSigstoreProvenance      bool     `json:"has_sigstore_provenance"`                // npm --provenance / Sigstore OIDC
+	HasBinaryWheels            bool     `json:"has_binary_wheels"`                      // PyPI wheel distributions
+	HasPEP740Attestation       bool     `json:"has_pep740_attestation"`                 // PyPI digital attestation
+	InGoChecksumDB             bool     `json:"in_go_checksum_db"`                      // Go sum.golang.org presence
+	HasSuspiciousAST           bool     `json:"has_suspicious_ast"`                     // Pre-flight static script inspector
+	SuspiciousFindings         []string `json:"suspicious_findings,omitempty"`
+	IsSecurityTombstone        bool     `json:"is_security_tombstone"` // npm 0.0.1-security / registry revoked placeholder
 
 	// VCS Provenance
 	RepositoryURL          string    `json:"repository_url"`

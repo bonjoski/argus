@@ -95,6 +95,9 @@ func (r NegligibleAdoptionRule) Description() string {
 func (r NegligibleAdoptionRule) Evaluate(prov *model.PackageProvenance) (bool, map[string]any) {
 	switch prov.Ecosystem {
 	case model.EcosystemNPM, model.EcosystemCargo:
+		if prov.WeeklyDownloadsUnavailable {
+			return false, map[string]any{"skipped_reason": "weekly_downloads_unavailable"}
+		}
 		if prov.WeeklyDownloads < 100 {
 			return true, map[string]any{"weekly_downloads": prov.WeeklyDownloads}
 		}
@@ -216,6 +219,9 @@ func (r SuddenSleeperRule) Evaluate(prov *model.PackageProvenance) (bool, map[st
 	totalAgeDays := int(time.Since(prov.FirstReleaseDate).Hours() / 24)
 	recentDays := int(time.Since(prov.LatestReleaseDate).Hours() / 24)
 
+	if prov.WeeklyDownloadsUnavailable {
+		return false, map[string]any{"skipped_reason": "weekly_downloads_unavailable"}
+	}
 	if totalAgeDays > 30 && recentDays <= 14 && prov.TotalReleases <= 2 && prov.WeeklyDownloads < 50 {
 		return true, map[string]any{
 			"total_age_days": totalAgeDays,
