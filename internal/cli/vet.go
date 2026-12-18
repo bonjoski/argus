@@ -439,8 +439,9 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 
 				if !noCache {
 					if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
-						dc := daemon.NewClient(defaultSock).WithTimeout(1 * time.Second)
-						if dc.Ping(ctx) == nil {
+						pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+						if pingClient.Ping(ctx) == nil {
+							dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
 							rep, vErr = dc.Vet(ctx, targetEco, dep.Name, dep.Version, false)
 						}
 					}

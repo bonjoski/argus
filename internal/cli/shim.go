@@ -197,7 +197,7 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 		if defaultSock, _, _, err := daemon.DefaultPaths(); err == nil {
 			pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
 			if pingClient.Ping(ctx) == nil {
-				daemonClient = daemon.NewClient(defaultSock).WithTimeout(5 * time.Second)
+				daemonClient = daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
 			}
 		}
 

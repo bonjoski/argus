@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -13,22 +12,34 @@ import (
 )
 
 type NPMAdapter struct {
-	client      *http.Client
-	registryURL string
-	downloadURL string
+	client           *http.Client
+	registryURL      string
+	downloadURL      string
+	maxResponseBytes int64
 }
+
+// npmPackumentSem bounds concurrent large packument read+unmarshal operations to limit peak RSS.
+var npmPackumentSem = make(chan struct{}, 2)
 
 func NewNPMAdapter(client *http.Client) *NPMAdapter {
 	if client == nil {
 		client = &http.Client{
-			Timeout: 2 * time.Second,
+			Timeout: 10 * time.Second,
 		}
 	}
 	return &NPMAdapter{
-		client:      client,
-		registryURL: "https://registry.npmjs.org",
-		downloadURL: "https://api.npmjs.org/downloads/point/last-week",
+		client:           client,
+		registryURL:      "https://registry.npmjs.org",
+		downloadURL:      "https://api.npmjs.org/downloads/point/last-week",
+		maxResponseBytes: npmRegistryMaxBytes,
 	}
+}
+
+func (a *NPMAdapter) effectiveMaxResponseBytes() int64 {
+	if a.maxResponseBytes <= 0 {
+		return npmRegistryMaxBytes
+	}
+	return a.maxResponseBytes
 }
 
 func (a *NPMAdapter) SetRegistryURL(u string) {
@@ -100,14 +111,26 @@ func (a *NPMAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 
 	etag := resp.Header.Get("ETag")
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to read npm response: %w", err)
-	}
-
 	var doc npmPackageDoc
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, "", fmt.Errorf("failed to parse npm response: %w", err)
+	if err := func() error {
+		select {
+		case npmPackumentSem <- struct{}{}:
+		case <-ctx.Done():
+			return fmt.Errorf("cancelled waiting to read npm response: %w", ctx.Err())
+		}
+		defer func() { <-npmPackumentSem }()
+
+		body, err := readBoundedResponse(resp.Body, a.effectiveMaxResponseBytes())
+		if err != nil {
+			return fmt.Errorf("failed to read npm response: %w", err)
+		}
+
+		if err := json.Unmarshal(body, &doc); err != nil {
+			return fmt.Errorf("failed to parse npm response: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return nil, "", err
 	}
 
 	targetVersion, verDoc, err := ResolveNPMVersion(version, doc.DistTags, doc.Versions)
@@ -198,10 +221,15 @@ func (a *NPMAdapter) fetchWeeklyDownloads(ctx context.Context, pkgName string) (
 		return 0, nil
 	}
 
+	body, err := readBoundedResponse(resp.Body, 1*1024*1024)
+	if err != nil {
+		return 0, err
+	}
+
 	var res struct {
 		Downloads int64 `json:"downloads"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+	if err := json.Unmarshal(body, &res); err != nil {
 		return 0, err
 	}
 

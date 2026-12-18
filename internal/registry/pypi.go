@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -90,7 +89,7 @@ func (a *PyPIAdapter) FetchProvenance(ctx context.Context, pkgName, version stri
 
 	etag := resp.Header.Get("ETag")
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	body, err := readBoundedResponse(resp.Body, defaultRegistryMaxBytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read PyPI response: %w", err)
 	}

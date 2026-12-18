@@ -250,7 +250,7 @@ func (s *Server) processRequest(req Request) Response {
 			}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 
 		report, err := s.service.Vet(ctx, req.Ecosystem, req.Package, req.Version)

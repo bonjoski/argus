@@ -3,8 +3,8 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -87,7 +87,7 @@ func (a *RubyGemsAdapter) FetchProvenance(ctx context.Context, pkgName, version 
 
 	etag := resp.Header.Get("ETag")
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 5*1024*1024))
+	body, err := readBoundedResponse(resp.Body, 5*1024*1024)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read rubygems response: %w", err)
 	}
@@ -134,34 +134,37 @@ func (a *RubyGemsAdapter) FetchProvenance(ctx context.Context, pkgName, version 
 		if vResp, err := a.client.Do(vReq); err == nil && vResp.StatusCode == http.StatusOK {
 			defer vResp.Body.Close()
 			var versions []rubyGemVersionItem
-			if vBody, err := io.ReadAll(io.LimitReader(vResp.Body, 5*1024*1024)); err == nil {
-				if err := json.Unmarshal(vBody, &versions); err == nil && len(versions) > 0 {
-					prov.TotalReleases = len(versions)
+			vBody, err := readBoundedResponse(vResp.Body, 5*1024*1024)
+			if err != nil {
+				if errors.Is(err, ErrResponseTooLarge) {
+					return nil, "", fmt.Errorf("failed to read rubygems versions response: %w", err)
+				}
+			} else if err := json.Unmarshal(vBody, &versions); err == nil && len(versions) > 0 {
+				prov.TotalReleases = len(versions)
 
-					// First release is last element in history
-					firstVer := versions[len(versions)-1]
-					if t, err := time.Parse(time.RFC3339, firstVer.CreatedAt); err == nil {
-						prov.FirstReleaseDate = t
-					}
+				// First release is last element in history
+				firstVer := versions[len(versions)-1]
+				if t, err := time.Parse(time.RFC3339, firstVer.CreatedAt); err == nil {
+					prov.FirstReleaseDate = t
+				}
 
-					// Latest release is first element
-					latestVer := versions[0]
-					if t, err := time.Parse(time.RFC3339, latestVer.CreatedAt); err == nil {
-						prov.LatestReleaseDate = t
-					}
+				// Latest release is first element
+				latestVer := versions[0]
+				if t, err := time.Parse(time.RFC3339, latestVer.CreatedAt); err == nil {
+					prov.LatestReleaseDate = t
+				}
 
-					// If target version was requested specifically, look up its SHA
-					if targetVersion != doc.Version {
-						for _, v := range versions {
-							if v.Number == targetVersion {
-								if v.Sha != "" {
-									prov.IntegrityHash = "sha256-" + v.Sha
-								}
-								if t, err := time.Parse(time.RFC3339, v.CreatedAt); err == nil {
-									prov.LatestReleaseDate = t
-								}
-								break
+				// If target version was requested specifically, look up its SHA
+				if targetVersion != doc.Version {
+					for _, v := range versions {
+						if v.Number == targetVersion {
+							if v.Sha != "" {
+								prov.IntegrityHash = "sha256-" + v.Sha
 							}
+							if t, err := time.Parse(time.RFC3339, v.CreatedAt); err == nil {
+								prov.LatestReleaseDate = t
+							}
+							break
 						}
 					}
 				}

@@ -3,8 +3,8 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -140,7 +140,7 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 
 	etag := resp.Header.Get("ETag")
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	body, err := readBoundedResponse(resp.Body, defaultRegistryMaxBytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read swift response: %w", err)
 	}
@@ -287,7 +287,11 @@ func (a *SwiftAdapter) fetchFromGitHub(ctx context.Context, pkgName, cleanPkg, v
 		} `json:"owner"`
 		StargazersCount int `json:"stargazers_count"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&ghRepo); err != nil {
+	body, err := readBoundedResponse(resp.Body, defaultRegistryMaxBytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read github response for swift package: %w", err)
+	}
+	if err := json.Unmarshal(body, &ghRepo); err != nil {
 		return nil, "", fmt.Errorf("failed to decode github response for swift package: %w", err)
 	}
 
@@ -304,9 +308,18 @@ func (a *SwiftAdapter) fetchFromGitHub(ctx context.Context, pkgName, cleanPkg, v
 			relReq.Header.Set("Authorization", "Bearer "+ghToken)
 		}
 		relReq.Header.Set("User-Agent", "Argus/1.0")
-		if relResp, err := a.client.Do(relReq); err == nil && relResp.StatusCode == http.StatusOK {
+		if relResp, err := a.client.Do(relReq); err == nil {
 			defer relResp.Body.Close()
-			_ = json.NewDecoder(relResp.Body).Decode(&releases)
+			if relResp.StatusCode == http.StatusOK {
+				relBody, err := readBoundedResponse(relResp.Body, defaultRegistryMaxBytes)
+				if err != nil {
+					if errors.Is(err, ErrResponseTooLarge) {
+						return nil, "", fmt.Errorf("failed to read github releases response for swift package: %w", err)
+					}
+				} else {
+					_ = json.Unmarshal(relBody, &releases)
+				}
+			}
 		}
 	}
 

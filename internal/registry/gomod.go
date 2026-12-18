@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,7 +85,7 @@ func (a *GoModAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			return nil, "", fmt.Errorf("go proxy returned HTTP %d for @latest", resp.StatusCode)
 		}
 
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+		body, err := readBoundedResponse(resp.Body, 1024*1024)
 		if err != nil {
 			return nil, "", fmt.Errorf("failed to read @latest body: %w", err)
 		}
@@ -117,8 +118,12 @@ func (a *GoModAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			return nil, "", fmt.Errorf("module %q version %q not found on go proxy", pkgName, targetVersion)
 		}
 		if resp.StatusCode == http.StatusOK {
-			body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-			if err == nil {
+			body, err := readBoundedResponse(resp.Body, 1024*1024)
+			if err != nil {
+				if errors.Is(err, ErrResponseTooLarge) {
+					return nil, "", fmt.Errorf("failed to read go proxy version info: %w", err)
+				}
+			} else {
 				var info goModInfoDoc
 				if err := json.Unmarshal(body, &info); err == nil {
 					releaseTime = info.Time
@@ -193,7 +198,7 @@ func (a *GoModAdapter) lookupChecksumDB(ctx context.Context, module, version str
 		return false, ""
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	body, err := readBoundedResponse(resp.Body, 64*1024)
 	if err != nil {
 		return false, ""
 	}
@@ -232,7 +237,7 @@ func (a *GoModAdapter) resolveVCS(ctx context.Context, module string) (string, s
 		if resp, err := a.client.Do(req); err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+				body, err := readBoundedResponse(resp.Body, 64*1024)
 				if err == nil {
 					re := regexp.MustCompile(`<meta\s+name=["']go-import["']\s+content=["']([^"']+)["']`)
 					matches := re.FindSubmatch(body)

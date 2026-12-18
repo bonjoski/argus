@@ -3,8 +3,8 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -111,7 +111,7 @@ func (a *NuGetAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 
 	etag := resp.Header.Get("ETag")
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	body, err := readBoundedResponse(resp.Body, defaultRegistryMaxBytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read nuget response: %w", err)
 	}
@@ -121,25 +121,47 @@ func (a *NuGetAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 		return nil, "", fmt.Errorf("failed to parse nuget registration index: %w", err)
 	}
 
+	const maxNuGetPages = 20
+	fetchedPages := 0
 	var allLeaves []nugetRegistrationLeafItem
 	for _, page := range index.Items {
 		if len(page.Items) > 0 {
 			allLeaves = append(allLeaves, page.Items...)
 		} else if page.ID != "" {
+			if fetchedPages >= maxNuGetPages {
+				break
+			}
+			fetchedPages++
 			// Page items are un-inlined; fetch individual page if needed
-			pageReq, err := http.NewRequestWithContext(ctx, "GET", page.ID, nil)
-			if err == nil {
+			if err := func() error {
+				pageReq, err := http.NewRequestWithContext(ctx, "GET", page.ID, nil)
+				if err != nil {
+					return nil
+				}
 				pageReq.Header.Set("Accept", "application/json")
 				pageReq.Header.Set("User-Agent", "Argus/1.0")
-				if pageResp, err := a.client.Do(pageReq); err == nil && pageResp.StatusCode == http.StatusOK {
-					defer pageResp.Body.Close()
-					var fetchedPage nugetRegistrationPage
-					if pageBody, err := io.ReadAll(io.LimitReader(pageResp.Body, 5*1024*1024)); err == nil {
-						if err := json.Unmarshal(pageBody, &fetchedPage); err == nil {
-							allLeaves = append(allLeaves, fetchedPage.Items...)
-						}
-					}
+				pageResp, err := a.client.Do(pageReq)
+				if err != nil {
+					return nil
 				}
+				defer pageResp.Body.Close()
+				if pageResp.StatusCode != http.StatusOK {
+					return nil
+				}
+				pageBody, err := readBoundedResponse(pageResp.Body, 5*1024*1024)
+				if err != nil {
+					if errors.Is(err, ErrResponseTooLarge) {
+						return fmt.Errorf("failed to read nuget registration page: %w", err)
+					}
+					return nil
+				}
+				var fetchedPage nugetRegistrationPage
+				if err := json.Unmarshal(pageBody, &fetchedPage); err == nil {
+					allLeaves = append(allLeaves, fetchedPage.Items...)
+				}
+				return nil
+			}(); err != nil {
+				return nil, "", err
 			}
 		}
 	}
