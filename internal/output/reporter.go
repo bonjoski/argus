@@ -76,7 +76,9 @@ func (r TTYReporter) Render(w io.Writer, report *model.RiskReport) error {
 	sb.WriteString(lipgloss.NewStyle().Bold(true).Underline(true).Render("Provenance Details:") + "\n")
 	sb.WriteString(fmt.Sprintf("  • First Published:   %s\n", report.Provenance.FirstReleaseDate.Format("2006-01-02")))
 	sb.WriteString(fmt.Sprintf("  • Total Releases:    %d\n", report.Provenance.TotalReleases))
-	if report.Provenance.WeeklyDownloads > 0 {
+	if report.Provenance.WeeklyDownloadsUnavailable {
+		sb.WriteString("  • Weekly Downloads:  [UNAVAILABLE]\n")
+	} else if report.Provenance.WeeklyDownloads > 0 {
 		sb.WriteString(fmt.Sprintf("  • Weekly Downloads:  %d\n", report.Provenance.WeeklyDownloads))
 	}
 	sb.WriteString(fmt.Sprintf("  • VCS Repository:    %s [%s]\n", report.Provenance.RepositoryURL, report.Provenance.VCSStatus))

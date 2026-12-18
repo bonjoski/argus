@@ -116,3 +116,45 @@ func TestAdversarial_ARG04_DegradedSubProbeNotCachedAndIntegrityBound(t *testing
 		t.Fatalf("SECURITY BYPASS: VetWithIntegrity allowed mismatched registry integrity hash!")
 	}
 }
+
+func TestVettingService_DoesNotCacheDegradedDownloadsWarn50(t *testing.T) {
+	store, err := cache.NewSQLiteStore(filepath.Join(t.TempDir(), "argus.db"))
+	if err != nil {
+		t.Fatalf("cache open: %v", err)
+	}
+	defer store.Close()
+
+	recentAuthor := time.Now().Add(-5 * 24 * time.Hour)
+	adapter := &stubAdapter{
+		prov: &model.PackageProvenance{
+			Name:                       "degraded-sleeper-pkg",
+			Ecosystem:                  model.EcosystemNPM,
+			ResolvedVersion:            "0.0.2",
+			IntegrityHash:              "sha512-degraded",
+			FirstReleaseDate:           time.Now().Add(-35 * 24 * time.Hour),
+			LatestReleaseDate:          time.Now().Add(-2 * 24 * time.Hour),
+			TotalReleases:              2,
+			WeeklyDownloads:            0,
+			WeeklyDownloadsUnavailable: true,
+			HasInstallScripts:          true, // HR-09 (+15)
+			AuthorCreatedAt:            &recentAuthor,
+			AuthorTotalPackages:        1,                   // HR-07 (+15)
+			VCSStatus:                  model.VCSStatusNone, // HR-05A (+20) => total 50, non-blocked WARN
+		},
+	}
+
+	svc := NewVettingService(store, []registry.Adapter{adapter}, nil, heuristics.DefaultEngine(), time.Hour)
+
+	report, err := svc.Vet(context.Background(), model.EcosystemNPM, "degraded-sleeper-pkg", "0.0.2")
+	if err != nil {
+		t.Fatalf("Vet failed: %v", err)
+	}
+	if report.TotalScore != 50 || report.Blocked {
+		t.Fatalf("expected non-blocked WARN score=50, got score=%d blocked=%v", report.TotalScore, report.Blocked)
+	}
+
+	// Degraded non-BLOCK report scoring 50-79 MUST NOT be cached.
+	if _, _, hit, _ := store.GetReport(context.Background(), model.EcosystemNPM, "degraded-sleeper-pkg", "0.0.2"); hit {
+		t.Fatalf("SECURITY BYPASS: degraded WARN report (score=50, WeeklyDownloadsUnavailable=true) was cached!")
+	}
+}

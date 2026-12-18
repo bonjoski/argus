@@ -242,3 +242,53 @@ func TestEngine_MO05_RefusesInconclusiveVCS(t *testing.T) {
 		}
 	}
 }
+
+func TestEngine_WeeklyDownloadsUnavailableSuppressesHR04AndHR08(t *testing.T) {
+	engine := DefaultEngine()
+	created := time.Now().Add(-35 * 24 * time.Hour)
+	updated := time.Now().Add(-2 * 24 * time.Hour)
+
+	base := model.PackageProvenance{
+		Name:              "sample-pkg",
+		Ecosystem:         model.EcosystemNPM,
+		ResolvedVersion:   "0.0.2",
+		FirstReleaseDate:  created,
+		LatestReleaseDate: updated,
+		TotalReleases:     2,
+		WeeklyDownloads:   0,
+		VCSStatus:         model.VCSStatusVerified,
+	}
+
+	// When downloads endpoint failed/rate-limited, HR-04 and HR-08 must NOT fire and record skipped_reason.
+	degraded := base
+	degraded.WeeklyDownloadsUnavailable = true
+	degradedReport := engine.Evaluate(&degraded)
+	for _, p := range degradedReport.Penalties {
+		if p.RuleID == "HR-04" || p.RuleID == "HR-08" {
+			if p.Triggered {
+				t.Errorf("expected %s to be suppressed when WeeklyDownloadsUnavailable=true", p.RuleID)
+			}
+			if got := p.Metadata["skipped_reason"]; got != "weekly_downloads_unavailable" {
+				t.Errorf("expected %s skipped_reason=weekly_downloads_unavailable, got %v", p.RuleID, got)
+			}
+		}
+	}
+
+	// When downloads endpoint succeeded with genuinely low downloads, both HR-04 and HR-08 must still fire.
+	low := base
+	low.WeeklyDownloadsUnavailable = false
+	low.WeeklyDownloads = 5
+	lowReport := engine.Evaluate(&low)
+	var sawHR04, sawHR08 bool
+	for _, p := range lowReport.Penalties {
+		if p.RuleID == "HR-04" && p.Triggered {
+			sawHR04 = true
+		}
+		if p.RuleID == "HR-08" && p.Triggered {
+			sawHR08 = true
+		}
+	}
+	if !sawHR04 || !sawHR08 {
+		t.Errorf("expected HR-04 and HR-08 to trigger on low confirmed downloads (sawHR04=%v, sawHR08=%v)", sawHR04, sawHR08)
+	}
+}
