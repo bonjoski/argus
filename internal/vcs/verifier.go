@@ -38,7 +38,6 @@ type VCSResult struct {
 	ManifestFound bool
 	ManifestName  string
 	AgeMonths     int
-	CommitsCount  int
 	Degraded      bool
 }
 

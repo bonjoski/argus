@@ -68,6 +68,9 @@ type PackageProvenance struct {
 	WeeklyDownloadsUnavailable bool     `json:"weekly_downloads_unavailable,omitempty"` // true when downloads endpoint failed/rate-limited (429/403/5xx/err)
 	HasInstallScripts          bool     `json:"has_install_scripts"`                    // npm pre/postinstall
 	HasSigstoreProvenance      bool     `json:"has_sigstore_provenance"`                // npm --provenance / Sigstore OIDC
+	AttestationURL             string   `json:"attestation_url,omitempty"`              // npm dist.attestations.url endpoint
+	SigstoreRepoVerified       bool     `json:"sigstore_repo_verified,omitempty"`       // true iff Sigstore bundle verified & repo-bound
+	SigstoreSourceRepository   string   `json:"sigstore_source_repository,omitempty"`   // verified normalized OIDC source repository URL
 	HasBinaryWheels            bool     `json:"has_binary_wheels"`                      // PyPI wheel distributions
 	HasPEP740Attestation       bool     `json:"has_pep740_attestation"`                 // PyPI digital attestation
 	InGoChecksumDB             bool     `json:"in_go_checksum_db"`                      // Go sum.golang.org presence
@@ -81,7 +84,6 @@ type PackageProvenance struct {
 	VCSStatus              VCSStatus `json:"vcs_status"`
 	RepositoryManifestName string    `json:"repository_manifest_name"`
 	RepositoryAgeMonths    int       `json:"repository_age_months"`
-	RepositoryCommitsCount int       `json:"repository_commits_count"`
 
 	// Author Provenance
 	AuthorName          string     `json:"author_name"`

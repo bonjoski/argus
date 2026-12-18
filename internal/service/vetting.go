@@ -12,6 +12,7 @@ import (
 	"bonjoski/argus/internal/inspector"
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/registry"
+	"bonjoski/argus/internal/sigstore"
 	"bonjoski/argus/internal/singleflight"
 	"bonjoski/argus/internal/vcs"
 	"bonjoski/argus/pkg/quarry"
@@ -21,6 +22,7 @@ type VettingService struct {
 	cache      cache.Store
 	adapters   map[model.Ecosystem]registry.Adapter
 	vcs        vcs.Verifier
+	sigstore   sigstore.Verifier
 	evaluator  heuristics.Evaluator
 	defaultTTL time.Duration
 	flight     singleflight.Group[*model.RiskReport]
@@ -42,13 +44,25 @@ func NewVettingService(
 		ttl = 24 * time.Hour
 	}
 
+	var sv sigstore.Verifier
+	if v, err := sigstore.NewHTTPVerifier(nil, nil); err == nil {
+		sv = v
+	}
+
 	return &VettingService{
 		cache:      cacheStore,
 		adapters:   adapterMap,
 		vcs:        vcsVerifier,
+		sigstore:   sv,
 		evaluator:  evaluator,
 		defaultTTL: ttl,
 	}
+}
+
+// WithSigstoreVerifier configures a custom Sigstore attestation verifier (primarily for testing).
+func (s *VettingService) WithSigstoreVerifier(v sigstore.Verifier) *VettingService {
+	s.sigstore = v
+	return s
 }
 
 // Vet coordinates the full pre-flight verification pipeline.
@@ -172,8 +186,21 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 			prov.VCSStatus = res.Status
 			prov.RepositoryManifestName = res.ManifestName
 			prov.RepositoryAgeMonths = res.AgeMonths
-			prov.RepositoryCommitsCount = res.CommitsCount
 		}()
+	}
+
+	var (
+		sigRes *sigstore.Result
+		sigErr error
+	)
+	if prov.Ecosystem == model.EcosystemNPM && prov.AttestationURL != "" && s.sigstore != nil {
+		wg.Add(1)
+		go func(attestURL, pkgName, ver, integrity, repoURL string) {
+			defer wg.Done()
+			sigCtx, cancel := context.WithTimeout(ctx, 2000*time.Millisecond)
+			defer cancel()
+			sigRes, sigErr = s.sigstore.VerifyNPMAttestation(sigCtx, attestURL, pkgName, ver, integrity, repoURL)
+		}(prov.AttestationURL, prov.Name, prov.ResolvedVersion, prov.IntegrityHash, prov.RepositoryURL)
 	}
 
 	// If package declares install scripts, AST inspection MUST succeed before caching an ALLOW verdict
@@ -205,15 +232,35 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 	}
 	wg.Wait()
 
+	sigstoreDegraded := false
+	if prov.Ecosystem == model.EcosystemNPM && prov.HasSigstoreProvenance {
+		switch {
+		case prov.AttestationURL == "" || s.sigstore == nil:
+			prov.HasSigstoreProvenance = false
+		case sigRes != nil && sigRes.Degraded:
+			subProbeDegraded.Store(true)
+			sigstoreDegraded = true
+			prov.HasSigstoreProvenance = false
+		case sigErr != nil || sigRes == nil || !sigRes.Verified:
+			prov.HasSigstoreProvenance = false
+		case sigRes.Verified:
+			prov.SigstoreSourceRepository = sigRes.SourceRepository
+			prov.SigstoreRepoVerified = sigRes.RepoBound
+			if prov.RepositoryURL != "" && !sigRes.RepoBound {
+				prov.HasSigstoreProvenance = false
+			}
+		}
+	}
+
 	// 4. Stage 3: In-Memory Scoring Evaluation
 	report := s.evaluator.Evaluate(prov)
 	report.IntegrityHash = prov.IntegrityHash
 	report.LatencyMs = time.Since(start).Milliseconds()
 	report.Cached = false
 
-	// 5. Cache the Result ONLY if sub-probes did not time out / degrade on a non-BLOCK verdict (ARG-04)
+	// 5. Cache the Result ONLY if sub-probes did not time out / degrade on a non-BLOCK verdict (or during a Sigstore outage) (ARG-04)
 	isNonBlocked := !report.Blocked && report.RiskLevel != model.RiskLevelCritical
-	if s.cache != nil && report.ResolvedVersion != "" && !(subProbeDegraded.Load() && isNonBlocked) {
+	if s.cache != nil && report.ResolvedVersion != "" && !(sigstoreDegraded || (subProbeDegraded.Load() && isNonBlocked)) {
 		_ = s.cache.SetReport(ctx, report, etag, s.defaultTTL)
 		_ = s.cache.SetProvenance(ctx, prov, etag, s.defaultTTL)
 	}

@@ -30,7 +30,6 @@ func (m *mockVCSVerifier) Verify(ctx context.Context, eco model.Ecosystem, pkgNa
 		ManifestFound: true,
 		ManifestName:  pkgName,
 		AgeMonths:     36,
-		CommitsCount:  500,
 	}, nil
 }
 

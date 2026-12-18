@@ -292,3 +292,55 @@ func TestEngine_WeeklyDownloadsUnavailableSuppressesHR04AndHR08(t *testing.T) {
 		t.Errorf("expected HR-04 and HR-08 to trigger on low confirmed downloads (sawHR04=%v, sawHR08=%v)", sawHR04, sawHR08)
 	}
 }
+
+func TestEngine_HR05B_SigstoreRepoVerifiedBinding(t *testing.T) {
+	engine := DefaultEngine()
+	base := model.PackageProvenance{
+		Name:                  "@acme/monorepo-pkg",
+		Ecosystem:             model.EcosystemNPM,
+		ResolvedVersion:       "1.0.0",
+		TotalReleases:         10,
+		WeeklyDownloads:       10000,
+		FirstReleaseDate:      time.Now().AddDate(-1, 0, 0),
+		VCSStatus:             model.VCSStatusMismatch,
+		RepositoryURL:         "https://github.com/acme/monorepo",
+		IntegrityHash:         "sha512-abc",
+		HasSigstoreProvenance: true,
+	}
+
+	// Unverified / non-repo-bound Sigstore must NOT suppress HR-05B.
+	unverified := base
+	unverified.SigstoreRepoVerified = false
+	r1 := engine.Evaluate(&unverified)
+	hr05b1 := false
+	for _, p := range r1.Penalties {
+		if p.RuleID == "HR-05B" && p.Triggered {
+			hr05b1 = true
+		}
+	}
+	if !hr05b1 {
+		t.Fatalf("expected HR-05B to trigger when SigstoreRepoVerified is false")
+	}
+
+	// Verified & repo-bound Sigstore MUST suppress HR-05B and report metadata on MO-01.
+	verified := base
+	verified.SigstoreRepoVerified = true
+	verified.SigstoreSourceRepository = "https://github.com/acme/monorepo"
+	r2 := engine.Evaluate(&verified)
+	for _, p := range r2.Penalties {
+		if p.RuleID == "HR-05B" && p.Triggered {
+			t.Fatalf("expected HR-05B to be suppressed when SigstoreRepoVerified is true")
+		}
+	}
+	mo01OK := false
+	for _, o := range r2.Offsets {
+		if o.OffsetID == "MO-01" && o.Triggered {
+			if v, ok := o.Metadata["sigstore_repo_verified"].(bool); ok && v {
+				mo01OK = true
+			}
+		}
+	}
+	if !mo01OK {
+		t.Fatalf("expected MO-01 metadata sigstore_repo_verified=true")
+	}
+}
