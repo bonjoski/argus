@@ -4,7 +4,7 @@ import "fmt"
 
 var (
 	// Version is the single source of truth for the Argus release version.
-	Version = "v0.12.9"
+	Version = "v0.12.10"
 
 	// GitCommit is injected at build time via -ldflags.
 	GitCommit = "none"

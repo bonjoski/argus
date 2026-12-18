@@ -180,6 +180,7 @@ func (a *NPMAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 	// Only dist.attestations indicates authentic Sigstore / GitHub Actions OIDC provenance.
 	if verDoc.Dist.Attestations != nil && (verDoc.Dist.Attestations.Provenance != nil || verDoc.Dist.Attestations.URL != "") {
 		prov.HasSigstoreProvenance = true
+		prov.AttestationURL = verDoc.Dist.Attestations.URL
 	}
 
 	// Parse Repository URL and optional monorepo directory (prefer version-level over packument-level).

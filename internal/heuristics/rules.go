@@ -141,6 +141,13 @@ func (r SpoofedVCSRule) Description() string {
 }
 func (r SpoofedVCSRule) Evaluate(prov *model.PackageProvenance) (bool, map[string]any) {
 	if prov.VCSStatus == model.VCSStatusMismatch {
+		if prov.SigstoreRepoVerified {
+			return false, map[string]any{
+				"suppressed_by":        "sigstore_repo_verified",
+				"sigstore_source_repo": prov.SigstoreSourceRepository,
+				"vcs_status":           string(prov.VCSStatus),
+			}
+		}
 		return true, map[string]any{
 			"vcs_status":      string(prov.VCSStatus),
 			"repo_manifest":   prov.RepositoryManifestName,
@@ -300,8 +307,9 @@ func (o CryptographicAttestationOffset) Description() string {
 func (o CryptographicAttestationOffset) Evaluate(prov *model.PackageProvenance) (bool, map[string]any) {
 	if prov.HasSigstoreProvenance || prov.HasPEP740Attestation {
 		return true, map[string]any{
-			"sigstore": prov.HasSigstoreProvenance,
-			"pep740":   prov.HasPEP740Attestation,
+			"sigstore":               prov.HasSigstoreProvenance,
+			"sigstore_repo_verified": prov.SigstoreRepoVerified,
+			"pep740":                 prov.HasPEP740Attestation,
 		}
 	}
 	return false, nil
