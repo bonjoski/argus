@@ -134,6 +134,18 @@
       "command_sample": "go get github.com/imgproxy/imgproxy/v4"
     },
     {
+      "ghsa_id": "GHSA-5948-5q78-cvg6",
+      "cve_id": "",
+      "rule_name": "radar_ghsa_5948_5q78_cvg6",
+      "rule_file": "radar_ghsa_5948_5q78_cvg6.yaml",
+      "ecosystem": "pypi",
+      "package_name": "pretalx",
+      "vulnerable_versions": "<2026.2.0",
+      "vulnerable_sample": "2026.1.9",
+      "patched_sample": "2026.2.0",
+      "command_sample": "pip install pretalx"
+    },
+    {
       "ghsa_id": "GHSA-5jp3-339h-vxqw",
       "cve_id": "CVE-2026-87007",
       "rule_name": "radar_ghsa_5jp3_339h_vxqw_cargo_crw_renderer_e6bf4d2b",
@@ -192,6 +204,18 @@
       "vulnerable_sample": "2.2.5",
       "patched_sample": "2.2.6",
       "command_sample": "npm install @tinyhttp/send"
+    },
+    {
+      "ghsa_id": "GHSA-6jjj-57g2-ph6c",
+      "cve_id": "",
+      "rule_name": "radar_ghsa_6jjj_57g2_ph6c",
+      "rule_file": "radar_ghsa_6jjj_57g2_ph6c.yaml",
+      "ecosystem": "go",
+      "package_name": "go.qbee.io/transport",
+      "vulnerable_versions": "<1.26.27",
+      "vulnerable_sample": "1.26.26",
+      "patched_sample": "1.26.27",
+      "command_sample": "go get go.qbee.io/transport"
     },
     {
       "ghsa_id": "GHSA-6ppq-9x26-5r92",
@@ -446,6 +470,18 @@
       "command_sample": "pip install django-cms"
     },
     {
+      "ghsa_id": "GHSA-984c-w4rc-mv87",
+      "cve_id": "CVE-2026-59718",
+      "rule_name": "radar_ghsa_984c_w4rc_mv87",
+      "rule_file": "radar_ghsa_984c_w4rc_mv87.yaml",
+      "ecosystem": "pypi",
+      "package_name": "vllm",
+      "vulnerable_versions": ">=0.22.0, <0.25.0",
+      "vulnerable_sample": "0.22.0",
+      "patched_sample": "0.25.0",
+      "command_sample": "pip install vllm"
+    },
+    {
       "ghsa_id": "GHSA-9rv8-9hvg-92mq",
       "cve_id": "CVE-2026-35376",
       "rule_name": "radar_ghsa_9rv8_9hvg_92mq",
@@ -698,6 +734,30 @@
       "command_sample": "npm install vue-i18n-bridge"
     },
     {
+      "ghsa_id": "GHSA-p4f5-76q4-ffq7",
+      "cve_id": "CVE-2026-140097",
+      "rule_name": "radar_ghsa_p4f5_76q4_ffq7_npm_vite_cac59b6f",
+      "rule_file": "radar_ghsa_p4f5_76q4_ffq7_npm_vite_cac59b6f.yaml",
+      "ecosystem": "npm",
+      "package_name": "vite",
+      "vulnerable_versions": ">=8.3.0, <8.3.7 || >=8.2.0, <8.2.5 || >=8.0.0, <8.1.7 || >=7.0.0, <7.3.8 || >=4.0.0, <6.4.6",
+      "vulnerable_sample": "8.3.0",
+      "patched_sample": "8.3.7",
+      "command_sample": "npm install vite"
+    },
+    {
+      "ghsa_id": "GHSA-p4f5-76q4-ffq7",
+      "cve_id": "CVE-2026-140097",
+      "rule_name": "radar_ghsa_p4f5_76q4_ffq7_npm_vite_plus_97b230d8",
+      "rule_file": "radar_ghsa_p4f5_76q4_ffq7_npm_vite_plus_97b230d8.yaml",
+      "ecosystem": "npm",
+      "package_name": "vite-plus",
+      "vulnerable_versions": "<1.5.1",
+      "vulnerable_sample": "1.5.0",
+      "patched_sample": "1.5.1",
+      "command_sample": "npm install vite-plus"
+    },
+    {
       "ghsa_id": "GHSA-p8mc-r577-q897",
       "cve_id": "",
       "rule_name": "radar_ghsa_p8mc_r577_q897",
@@ -744,6 +804,18 @@
       "vulnerable_sample": "1.9.0",
       "patched_sample": "1.9.1",
       "command_sample": "go get github.com/l3montree-dev/devguard"
+    },
+    {
+      "ghsa_id": "GHSA-qc22-rmgc-vg94",
+      "cve_id": "CVE-2026-133968",
+      "rule_name": "radar_ghsa_qc22_rmgc_vg94",
+      "rule_file": "radar_ghsa_qc22_rmgc_vg94.yaml",
+      "ecosystem": "pypi",
+      "package_name": "monailabel",
+      "vulnerable_versions": "<0.8.6",
+      "vulnerable_sample": "0.8.5",
+      "patched_sample": "0.8.6",
+      "command_sample": "pip install monailabel"
     },
     {
       "ghsa_id": "GHSA-qchr-fph4-5x9f",
@@ -830,6 +902,18 @@
       "command_sample": "go get github.com/kubeflow/hub"
     },
     {
+      "ghsa_id": "GHSA-rfgr-cjwv-66j6",
+      "cve_id": "CVE-2026-137201",
+      "rule_name": "radar_ghsa_rfgr_cjwv_66j6",
+      "rule_file": "radar_ghsa_rfgr_cjwv_66j6.yaml",
+      "ecosystem": "npm",
+      "package_name": "semver",
+      "vulnerable_versions": "<5.7.3 || >=6.0.0, <6.3.2 || >=7.0.0, <7.8.6",
+      "vulnerable_sample": "5.7.2",
+      "patched_sample": "7.8.6",
+      "command_sample": "npm install semver"
+    },
+    {
       "ghsa_id": "GHSA-rgjp-p5j7-w36x",
       "cve_id": "CVE-2026-140235",
       "rule_name": "radar_ghsa_rgjp_p5j7_w36x",
@@ -842,6 +926,18 @@
       "command_sample": "npm install tar"
     },
     {
+      "ghsa_id": "GHSA-v267-gpq6-pvhv",
+      "cve_id": "CVE-2026-59719",
+      "rule_name": "radar_ghsa_v267_gpq6_pvhv",
+      "rule_file": "radar_ghsa_v267_gpq6_pvhv.yaml",
+      "ecosystem": "pypi",
+      "package_name": "vllm",
+      "vulnerable_versions": "<0.25.0",
+      "vulnerable_sample": "0.24.9",
+      "patched_sample": "0.25.0",
+      "command_sample": "pip install vllm"
+    },
+    {
       "ghsa_id": "GHSA-v775-f652-7rv6",
       "cve_id": "CVE-2026-137200",
       "rule_name": "radar_ghsa_v775_f652_7rv6",
@@ -852,6 +948,18 @@
       "vulnerable_sample": "6.6.11",
       "patched_sample": "6.6.12",
       "command_sample": "npm install engine.io"
+    },
+    {
+      "ghsa_id": "GHSA-v8x5-rchq-jr47",
+      "cve_id": "CVE-2026-68540",
+      "rule_name": "radar_ghsa_v8x5_rchq_jr47",
+      "rule_file": "radar_ghsa_v8x5_rchq_jr47.yaml",
+      "ecosystem": "cargo",
+      "package_name": "fulgur",
+      "vulnerable_versions": ">=0.6.0, <0.33.0",
+      "vulnerable_sample": "0.6.0",
+      "patched_sample": "0.33.0",
+      "command_sample": "cargo add fulgur"
     },
     {
       "ghsa_id": "GHSA-vmv4-587g-282m",
@@ -888,6 +996,18 @@
       "vulnerable_sample": "1.4.7",
       "patched_sample": "1.4.8",
       "command_sample": "pip install openssl-encrypt"
+    },
+    {
+      "ghsa_id": "GHSA-w2xj-4v44-6rqr",
+      "cve_id": "",
+      "rule_name": "radar_ghsa_w2xj_4v44_6rqr",
+      "rule_file": "radar_ghsa_w2xj_4v44_6rqr.yaml",
+      "ecosystem": "go",
+      "package_name": "github.com/getplumber/plumber",
+      "vulnerable_versions": "<=0.3.86",
+      "vulnerable_sample": "0.3.86",
+      "patched_sample": "0.3.87",
+      "command_sample": "go get github.com/getplumber/plumber"
     },
     {
       "ghsa_id": "GHSA-x7xj-4j4f-88xr",

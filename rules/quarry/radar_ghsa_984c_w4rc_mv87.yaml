@@ -1,0 +1,14 @@
+name: radar_ghsa_984c_w4rc_mv87
+version: 1.0
+description: "GHSA-984c-w4rc-mv87 (CVE-2026-59718): Block vulnerable vllm \u2014 vllm explicit truncation-side handling can cause excessive tokenizer resource consumption"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^vllm$"
+        vulnerable_versions: ">=0.22.0, <0.25.0"

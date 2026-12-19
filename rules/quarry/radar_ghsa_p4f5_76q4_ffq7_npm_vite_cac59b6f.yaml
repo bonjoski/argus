@@ -1,0 +1,14 @@
+name: radar_ghsa_p4f5_76q4_ffq7_npm_vite_cac59b6f
+version: 1.0
+description: "GHSA-p4f5-76q4-ffq7 (CVE-2026-140097): Block vulnerable vite \u2014 Vite: Network-exposed development server permits remote code execution"
+severity: CRITICAL
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^vite$"
+        vulnerable_versions: ">=8.3.0, <8.3.7 || >=8.2.0, <8.2.5 || >=8.0.0, <8.1.7 || >=7.0.0, <7.3.8 || >=4.0.0, <6.4.6"

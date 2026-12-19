@@ -1,0 +1,14 @@
+name: radar_ghsa_rfgr_cjwv_66j6
+version: 1.0
+description: "GHSA-rfgr-cjwv-66j6 (CVE-2026-137201): Block vulnerable semver \u2014 node-semver has Regular Expression Denial of Service (ReDoS) in range parsing"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: npm
+        package_name_matches: "^semver$"
+        vulnerable_versions: "<5.7.3 || >=6.0.0, <6.3.2 || >=7.0.0, <7.8.6"

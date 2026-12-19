@@ -1,0 +1,14 @@
+name: radar_ghsa_w2xj_4v44_6rqr
+version: 1.0
+description: "GHSA-w2xj-4v44-6rqr: Block vulnerable github.com/getplumber/plumber \u2014 plumber: Remote Code Execution and Arbitrary File Read from Untrusted Repositories"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^github\\.com/getplumber/plumber(?:/.*)?$"
+        vulnerable_versions: "<=0.3.86"

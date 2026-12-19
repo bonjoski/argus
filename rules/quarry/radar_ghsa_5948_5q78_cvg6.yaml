@@ -1,0 +1,14 @@
+name: radar_ghsa_5948_5q78_cvg6
+version: 1.0
+description: "GHSA-5948-5q78-cvg6: Block vulnerable pretalx \u2014 pretalx: Stored Cross-Site Scripting in Organiser Backend"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^pretalx$"
+        vulnerable_versions: "<2026.2.0"

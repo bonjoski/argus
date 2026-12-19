@@ -1,0 +1,14 @@
+name: radar_ghsa_qc22_rmgc_vg94
+version: 1.0
+description: "GHSA-qc22-rmgc-vg94 (CVE-2026-133968): Block vulnerable monailabel \u2014 MONAILabel: Path traversal in datastore upload endpoints allows arbitrary file write"
+severity: CRITICAL
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^monailabel$"
+        vulnerable_versions: "<0.8.6"

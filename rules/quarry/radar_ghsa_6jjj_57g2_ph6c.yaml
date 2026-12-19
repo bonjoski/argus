@@ -1,0 +1,14 @@
+name: radar_ghsa_6jjj_57g2_ph6c
+version: 1.0
+description: "GHSA-6jjj-57g2-ph6c: Block vulnerable go.qbee.io/transport \u2014 go.qbee.io/transport: Symlink-chain path traversal in TAR extraction"
+severity: MEDIUM
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: go
+        package_name_matches: "^go\\.qbee\\.io/transport(?:/.*)?$"
+        vulnerable_versions: "<1.26.27"

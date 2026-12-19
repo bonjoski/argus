@@ -1,0 +1,14 @@
+name: radar_ghsa_v267_gpq6_pvhv
+version: 1.0
+description: "GHSA-v267-gpq6-pvhv (CVE-2026-59719): Block vulnerable vllm \u2014 vllm: Oversized images can exhaust server memory and disrupt service"
+severity: HIGH
+window: 60s
+action: kill
+causal_sequence:
+  - step: vulnerable_package_resolution
+    events:
+      - layer: supply_chain
+        action: package_install|resolve_package|dependency_add|pre_check
+        ecosystem: pypi
+        package_name_matches: "^vllm$"
+        vulnerable_versions: "<0.25.0"
