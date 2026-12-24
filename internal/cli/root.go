@@ -36,6 +36,9 @@ var (
 	strictMode  bool
 	threshold   = 50
 	noCache     bool
+
+	// Scoped OWASP AIVSS v1.0 output flag (bound only to vet and vet-workspace).
+	aivssOutput bool
 )
 
 func validateThreshold(val int) error {

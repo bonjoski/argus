@@ -14,8 +14,8 @@ import (
 )
 
 func TestGlobalFlags_NoCriticalForceOrVettingLeakOnReadOnlyVerbs(t *testing.T) {
-	// Root persistent flags must NOT expose -f/--force, --threshold, --strict, --sarif, or --no-cache.
-	forbiddenGlobal := []string{"force", "threshold", "strict", "sarif", "no-cache"}
+	// Root persistent flags must NOT expose -f/--force, --threshold, --strict, --sarif, --aivss, or --no-cache.
+	forbiddenGlobal := []string{"force", "threshold", "strict", "sarif", "aivss", "no-cache"}
 	for _, name := range forbiddenGlobal {
 		if f := rootCmd.PersistentFlags().Lookup(name); f != nil {
 			t.Fatalf("security/UX regression: flag --%s leaked onto rootCmd.PersistentFlags()", name)
@@ -32,7 +32,7 @@ func TestGlobalFlags_NoCriticalForceOrVettingLeakOnReadOnlyVerbs(t *testing.T) {
 		if err != nil || cmd == nil {
 			t.Fatalf("expected command %q to exist: %v", verb, err)
 		}
-		for _, forbidden := range []string{"force", "force-critical", "threshold", "strict", "sarif", "no-cache"} {
+		for _, forbidden := range []string{"force", "force-critical", "threshold", "strict", "sarif", "aivss", "no-cache"} {
 			if f := cmd.Flags().Lookup(forbidden); f != nil {
 				t.Fatalf("command %q unexpectedly defines local flag --%s", verb, forbidden)
 			}

@@ -89,8 +89,10 @@ func (s *VettingService) VetWithIntegrity(ctx context.Context, eco model.Ecosyst
 			}
 			penalties = append(penalties, model.HeuristicFinding{
 				RuleID:      "QUARRY-" + a.RuleName,
+				Name:        "Project Quarry Advisory",
 				Description: desc,
 				Points:      100,
+				Triggered:   true,
 			})
 		}
 		return &model.RiskReport{

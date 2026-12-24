@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"bonjoski/argus/internal/output"
 	"bonjoski/argus/pkg/ux"
 	"bonjoski/argus/pkg/workspace"
 )
@@ -33,6 +34,9 @@ settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.wo
 .png, etc.), and backdated/unsigned/force-pushed tip commits.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormatFlags(); err != nil {
+				return err
+			}
 			targetDir := "."
 			if len(args) == 1 && strings.TrimSpace(args[0]) != "" {
 				targetDir = args[0]
@@ -55,10 +59,18 @@ settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.wo
 			}
 
 			if jsonOutput {
-				enc := json.NewEncoder(os.Stdout)
+				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetEscapeHTML(false)
 				enc.SetIndent("", "  ")
-				if encErr := enc.Encode(rep); encErr != nil {
+				var payload any = rep
+				if aivssOutput {
+					enriched, eErr := output.EnrichWorkspaceReport(rep)
+					if eErr != nil {
+						return fmt.Errorf("enrich workspace vet report with AIVSS v1.0: %w", eErr)
+					}
+					payload = enriched
+				}
+				if encErr := enc.Encode(payload); encErr != nil {
 					return fmt.Errorf("encode workspace vet report: %w", encErr)
 				}
 				if rep.Blocked {
@@ -74,11 +86,38 @@ settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.wo
 				return nil
 			}
 
+			if sarifOutput {
+				sarifRep := output.WorkspaceSARIFReporter{Version: Version, IncludeAIVSS: aivssOutput}
+				if sErr := sarifRep.Render(cmd.OutOrStdout(), rep); sErr != nil {
+					return fmt.Errorf("encode workspace vet SARIF report: %w", sErr)
+				}
+				if rep.Blocked {
+					return &ux.FixForwardError{
+						Tool:           "argus",
+						Code:           "ARGUS_WORKSPACE_BLOCKED",
+						Summary:        "Workspace blocked by Argus workspace vetting gate",
+						RemediationCmd: "argus vet-workspace --quarantine .",
+						WhyOneLiner:    "Inspect SARIF report findings on stdout.",
+						ExitCode:       workspace.BlockedExitCode,
+					}
+				}
+				return nil
+			}
+
 			if rep.Clean || !rep.Blocked {
 				if rep.Clean {
-					fmt.Printf("argus: workspace clean (%dms)\n", rep.LatencyMs)
+					fmt.Fprintf(cmd.OutOrStdout(), "argus: workspace clean (%dms)\n", rep.LatencyMs)
 				} else {
-					fmt.Printf("argus: workspace passed with %d non-blocking advisory finding(s) (%dms)\n", len(rep.Findings), rep.LatencyMs)
+					fmt.Fprintf(cmd.OutOrStdout(), "argus: workspace passed with %d non-blocking advisory finding(s) (%dms)\n", len(rep.Findings), rep.LatencyMs)
+				}
+				if aivssOutput {
+					enriched, eErr := output.EnrichWorkspaceReport(rep)
+					if eErr != nil {
+						return fmt.Errorf("computing AIVSS v1.0 workspace summary: %w", eErr)
+					}
+					if enriched.AIVSS != nil {
+						fmt.Fprintf(cmd.OutOrStdout(), "  AIVSS v1.0: %s\n", output.FormatAIVSSSummaryLine(*enriched.AIVSS))
+					}
 				}
 				return nil
 			}
@@ -88,15 +127,33 @@ settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.wo
 			}
 
 			first := rep.Findings[0]
+			summary := fmt.Sprintf("Blocked poisoned workspace (%d finding(s)): %s (%s)", len(rep.Findings), first.Summary, first.RelPath)
 			var deepLines []string
+			if aivssOutput {
+				enriched, eErr := output.EnrichWorkspaceReport(rep)
+				if eErr != nil {
+					return fmt.Errorf("computing AIVSS v1.0 workspace report: %w", eErr)
+				}
+				if enriched.AIVSS != nil {
+					summary += " | AIVSS " + output.FormatAIVSSSummaryLine(*enriched.AIVSS)
+				}
+			}
 			for _, f := range rep.Findings {
-				deepLines = append(deepLines, fmt.Sprintf("[%s] %s (%s): %s", f.Severity, f.RuleID, f.RelPath, f.Summary))
+				line := fmt.Sprintf("[%s] %s (%s): %s", f.Severity, f.RuleID, f.RelPath, f.Summary)
+				if aivssOutput {
+					sc, sErr := output.ScoreWorkspaceFinding(f)
+					if sErr != nil {
+						return fmt.Errorf("computing AIVSS v1.0 workspace finding: %w", sErr)
+					}
+					line += " | AIVSS " + output.FormatAIVSSSummaryLine(sc)
+				}
+				deepLines = append(deepLines, line)
 			}
 
 			return &ux.FixForwardError{
 				Tool:           "argus",
 				Code:           first.RuleID,
-				Summary:        fmt.Sprintf("Blocked poisoned workspace (%d finding(s)): %s (%s)", len(rep.Findings), first.Summary, first.RelPath),
+				Summary:        summary,
 				RemediationCmd: first.FixForward,
 				WhyOneLiner:    "Cloned repositories can auto-execute payloads on IDE folder open, hijack tool paths, or hide loaders in polyglot assets.",
 				DeepWhy:        strings.Join(deepLines, "\n"),
@@ -108,6 +165,8 @@ settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.wo
 
 	cmd.Flags().BoolVar(&quarantine, "quarantine", false, "Atomically move flagged workspace files into .argus-quarantine/<ts>/ (0700)")
 	cmd.Flags().BoolVar(&noGit, "no-git", false, "Skip git tip-commit forensic checks (timestamp skew, signature drop, reflog)")
+	cmd.Flags().BoolVar(&sarifOutput, "sarif", false, "Output results in OASIS SARIF v2.1.0 format")
+	cmd.Flags().BoolVar(&aivssOutput, "aivss", false, "Attach OWASP AIVSS v1.0 dual-line vector, effect_class, agentic_uplift, and aivss_score to findings")
 	return cmd
 }
 
