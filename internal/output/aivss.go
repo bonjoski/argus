@@ -3,6 +3,7 @@ package output
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"path"
 	"regexp"
@@ -1115,10 +1116,7 @@ func EnrichRiskReport(report *model.RiskReport) (*EnrichedRiskReport, error) {
 			cp.Name = ux.SanitizeTerminalText(cp.Name)
 			cp.Description = ux.SanitizeTerminalText(cp.Description)
 			if p.Metadata != nil {
-				cp.Metadata = make(map[string]any, len(p.Metadata)+4)
-				for k, v := range p.Metadata {
-					cp.Metadata[k] = v
-				}
+				cp.Metadata = maps.Clone(p.Metadata)
 			}
 			if p.Triggered {
 				sc, err := ScoreQuarryFinding(p)
