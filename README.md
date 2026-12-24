@@ -27,8 +27,8 @@
 | Use Case | Scenario & Quick Recipe | Guide |
 | :--- | :--- | :--- |
 | **Calm Spellchecker & Fix-Forward (`UB-CLI-v2`)** | Catch AI-hallucinated or typosquatted packages with ≤3-line calm suggestions (`Did you mean <pkg>?`) and progressive disclosure (`--why`):<br/>`argus explain opneai --ecosystem npm`<br/>`argus explain reqeusts --ecosystem pypi --why`<br/>`argus explain opneai --ecosystem npm --json` | [Slopsquat Defense](docs/use-cases/05-slopsquat-ai-hallucination-defense.md) |
-| **Pre-Flight Package Vetting** | Inspect package provenance before install hooks execute (supports `<eco> <pkg>`, `<eco>:<pkg>`, `-e <eco>`, and `--stdin` batch mode):<br/>`argus vet npm express` / `argus vet pypi:requests --why` / `printf "npm:express\npypi:requests\n" \| argus vet --stdin --json` | [Pre-Flight Interception](docs/use-cases/01-preflight-slopsquat-interception.md) |
-| **Vet Untrusted Repositories Before Opening in VS Code / Cursor (`argus vet-workspace`)** | Detect `.vscode/tasks.json` `folderOpen` auto-run payloads, workspace settings hijacks, untrusted `.mcp.json` commands, fake/polyglot `.woff2`/`.png` loaders, and backdated tip commits before opening:<br/>`argus vet-workspace .` · `argus vet-workspace --quarantine .` · `argus git-hook install` | [Workspace Poisoning Defense](docs/use-cases/polinrider-workspace-poisoning-defense.md) |
+| **Pre-Flight Package Vetting** | Inspect package provenance before install hooks execute (supports `<eco> <pkg>`, `<eco>:<pkg>`, `-e <eco>`, `--stdin`, and `--aivss` OWASP AIVSS v1.0 scoring):<br/>`argus vet npm express` / `argus vet pypi:requests --aivss --sarif` / `printf "npm:express\npypi:requests\n" \| argus vet --stdin --json --aivss` | [Pre-Flight Interception](docs/use-cases/01-preflight-slopsquat-interception.md) |
+| **Vet Untrusted Repositories Before Opening in VS Code / Cursor (`argus vet-workspace`)** | Detect `.vscode/tasks.json` `folderOpen` auto-run payloads, workspace settings hijacks, untrusted `.mcp.json` commands, fake/polyglot `.woff2`/`.png` loaders, and backdated tip commits before opening (with `--aivss` JSON/SARIF 2.1.0 scoring):<br/>`argus vet-workspace .` · `argus vet-workspace --aivss --sarif .` · `argus vet-workspace --quarantine .` · `argus git-hook install` | [Workspace Poisoning Defense](docs/use-cases/polinrider-workspace-poisoning-defense.md) |
 | **Offline & Lockfile Auditing** | Audit lockfiles and git diffs for tampered checksums or phantom packages:<br/>`argus vet --lockfile package-lock.json` / `argus vet --diff` | [Offline Inspection](docs/use-cases/02-offline-package-inspection.md) |
 | **Canonical MCP Server (`UB-MCP-v1` + `BLPR-v1`)** | Start the local STDIO MCP server exposing `argus_vet` for Claude Code, Cursor, and Antigravity (returns calm ≤3-line text + `FixForwardError` `structuredContent` and emits atomic signed `BLPR-v1` receipts under `FABRIAL_RECEIPT_DIR`):<br/>`argus mcp` / `argus mcp --help` | [Slopsquat Defense](docs/use-cases/05-slopsquat-ai-hallucination-defense.md) |
 | **PPMS v1 Policy Manifest & EPVP v1 Delegated Validation** | Emit Argus's canonical JSON policy manifest or validate policy blocks fail-closed via stdin (zero argv leakage):<br/>`argus policy manifest` · `echo '{"protocol_version":"1.0","tool":"argus","policy":{"strict_slopsquatting":true,"action_on_breach":"SIGKILL"}}' \| argus policy validate --stdin` | [`policy.manifest.json`](policy.manifest.json) |
@@ -242,23 +242,23 @@ Download the latest pre-compiled binary for your operating system and architectu
 
 ```bash
 # macOS (Apple Silicon - M1/M2/M3/M4)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.11/argus_0.12.11_darwin_arm64.tar.gz
-tar -xzf argus_0.12.11_darwin_arm64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.12/argus_0.12.12_darwin_arm64.tar.gz
+tar -xzf argus_0.12.12_darwin_arm64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # macOS (Intel)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.11/argus_0.12.11_darwin_amd64.tar.gz
-tar -xzf argus_0.12.11_darwin_amd64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.12/argus_0.12.12_darwin_amd64.tar.gz
+tar -xzf argus_0.12.12_darwin_amd64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # Linux (x86_64)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.11/argus_0.12.11_linux_amd64.tar.gz
-tar -xzf argus_0.12.11_linux_amd64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.12/argus_0.12.12_linux_amd64.tar.gz
+tar -xzf argus_0.12.12_linux_amd64.tar.gz
 sudo mv argus /usr/local/bin/
 
 # Linux (ARM64 / Graviton / Raspberry Pi)
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.11/argus_0.12.11_linux_arm64.tar.gz
-tar -xzf argus_0.12.11_linux_arm64.tar.gz
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.12/argus_0.12.12_linux_arm64.tar.gz
+tar -xzf argus_0.12.12_linux_arm64.tar.gz
 sudo mv argus /usr/local/bin/
 ```
 
@@ -268,14 +268,14 @@ All official Argus releases include cryptographic **SLSA v1.0 Build Provenance**
 
 #### A. Verify SLSA Provenance via GitHub CLI
 ```bash
-gh attestation verify argus_0.12.11_linux_amd64.tar.gz --repo bonjoski/argus
+gh attestation verify argus_0.12.12_linux_amd64.tar.gz --repo bonjoski/argus
 ```
 
 #### B. Verify via Sigstore Cosign
 ```bash
 # Download checksum and Sigstore bundle files
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.11/checksums.txt
-curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.11/checksums.txt.sigstore.json
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.12/checksums.txt
+curl -LO https://github.com/bonjoski/argus/releases/download/v0.12.12/checksums.txt.sigstore.json
 
 # Verify signature against Sigstore transparency log (Rekor / Fulcio)
 cosign verify-blob \
@@ -296,7 +296,7 @@ soulcaster verify --attestation argus.intoto.jsonl /usr/local/bin/argus
 ### 4. Via Go Toolchain
 
 ```bash
-go install github.com/bonjoski/argus/cmd/argus@v0.12.11
+go install github.com/bonjoski/argus/cmd/argus@v0.12.12
 ```
 
 ### 5. Build from Source
@@ -331,8 +331,13 @@ argus add npm:express --dry-run
 # Isolate state directory and explicit policy file per agent worktree
 ARGUS_STATE_DIR=/tmp/argus-wt1 ARGUS_CONFIG=./.argusrc.yaml argus doctor --json
 
-# Vet PyPI package and output OASIS SARIF v2.1.0 report
-argus vet pypi requests --sarif
+# Vet PyPI package and output OASIS SARIF v2.1.0 report (with optional OWASP AIVSS v1.0 scoring)
+argus vet pypi requests --sarif --aivss
+
+# Attach OWASP AIVSS v1.0 vector, effect_class, agentic_uplift, and aivss_score to JSON/SARIF
+argus vet npm express --json --aivss
+argus vet-workspace . --json --aivss
+argus vet-workspace . --sarif --aivss
 
 # Vet Crates.io crate with JSON diagnostics
 argus vet cargo serde --json

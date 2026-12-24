@@ -31,6 +31,7 @@ func resetRootFlagsNow() {
 	stateDirFlag = ""
 	configFlag = ""
 	sarifOutput = false
+	aivssOutput = false
 	strictMode = false
 	threshold = 50
 	noCache = false
@@ -53,6 +54,35 @@ func resetRootFlagsNow() {
 	for _, name := range []string{"json", "why", "non-interactive", "quiet", "state-dir", "config"} {
 		if f := rootCmd.PersistentFlags().Lookup(name); f != nil {
 			f.Changed = false
+		}
+	}
+	for _, verb := range []string{"vet", "vet-workspace"} {
+		if sub, _, err := rootCmd.Find([]string{verb}); err == nil && sub != nil {
+			for _, fname := range []string{"aivss", "sarif"} {
+				if f := sub.Flags().Lookup(fname); f != nil {
+					_ = f.Value.Set("false")
+					f.Changed = false
+				}
+			}
+		}
+	}
+	for _, verb := range []string{"vet", "vet-workspace"} {
+		if c, _, err := rootCmd.Find([]string{verb}); err == nil && c != nil {
+			for _, name := range []string{"aivss", "sarif"} {
+				if f := c.Flags().Lookup(name); f != nil {
+					_ = f.Value.Set("false")
+					f.Changed = false
+				}
+			}
+		}
+	}
+	for _, verb := range []string{"vet", "vet-workspace"} {
+		if sub, _, err := rootCmd.Find([]string{verb}); err == nil && sub != nil {
+			for _, name := range []string{"aivss", "sarif", "strict", "threshold", "no-cache"} {
+				if f := sub.Flags().Lookup(name); f != nil {
+					f.Changed = false
+				}
+			}
 		}
 	}
 	rootCmd.SetIn(nil)

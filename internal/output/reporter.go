@@ -15,15 +15,27 @@ type Reporter interface {
 	Render(w io.Writer, report *model.RiskReport) error
 }
 
-type JSONReporter struct{}
+type JSONReporter struct {
+	IncludeAIVSS bool
+}
 
 func (r JSONReporter) Render(w io.Writer, report *model.RiskReport) error {
 	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
+	if r.IncludeAIVSS {
+		enriched, err := EnrichRiskReport(report)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(enriched)
+	}
 	return enc.Encode(report)
 }
 
-type TTYReporter struct{}
+type TTYReporter struct {
+	IncludeAIVSS bool
+}
 
 func (r TTYReporter) Render(w io.Writer, report *model.RiskReport) error {
 	var sb strings.Builder
@@ -84,6 +96,13 @@ func (r TTYReporter) Render(w io.Writer, report *model.RiskReport) error {
 	sb.WriteString(fmt.Sprintf("  • VCS Repository:    %s [%s]\n", report.Provenance.RepositoryURL, report.Provenance.VCSStatus))
 	if report.Provenance.IntegrityHash != "" {
 		sb.WriteString(fmt.Sprintf("  • Integrity Hash:    %s\n", report.Provenance.IntegrityHash))
+	}
+	if r.IncludeAIVSS {
+		aivssScore, err := ScoreRiskReport(report)
+		if err != nil {
+			return fmt.Errorf("computing AIVSS v1.0 score: %w", err)
+		}
+		sb.WriteString(fmt.Sprintf("  • AIVSS v1.0:        %s\n", FormatAIVSSSummaryLine(aivssScore)))
 	}
 	sb.WriteString("\n")
 

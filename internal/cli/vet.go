@@ -72,6 +72,7 @@ func newVetCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&vetSanitize, "sanitize", false, "Download and neutralize lifecycle scripts from package archive")
 	cmd.Flags().BoolVar(&vetQuarantine, "quarantine", false, "Download and store package archive in Quarantine Store")
 	cmd.Flags().BoolVar(&vetSandbox, "sandbox", false, "Run vetting hooks / pre-flight tests in isolated system sandbox")
+	cmd.Flags().BoolVar(&aivssOutput, "aivss", false, "Attach OWASP AIVSS v1.0 dual-line vector, effect_class, agentic_uplift, and aivss_score to findings")
 	attachVettingFlags(cmd, true)
 
 	return cmd
@@ -81,8 +82,45 @@ func parsePackageSpec(spec string) (name, version string) {
 	return shim.SplitNPMSpec(spec)
 }
 
+func validateOutputFormatFlags() error {
+	if jsonOutput && sarifOutput {
+		return &ux.FixForwardError{
+			Tool:           "argus",
+			Code:           "ARGUS_CLI_USAGE_ERROR",
+			Summary:        "`--json` and `--sarif` cannot be combined",
+			RemediationCmd: "Pass either `--json` or `--sarif` (not both)",
+			WhyOneLiner:    "Stdout emits a single machine-readable format per invocation.",
+			ExitCode:       2,
+		}
+	}
+	return nil
+}
+
+func reportHasVeto(rep *model.RiskReport) bool {
+	if rep == nil {
+		return false
+	}
+	for _, p := range rep.Penalties {
+		if p.Triggered && (p.RuleID == "HR-05B" || p.RuleID == "HR-06" || p.RuleID == "HR-10" || p.RuleID == "HR-11") {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldIncludeInBatchSARIF(rep *model.RiskReport, effThreshold int) bool {
+	if rep == nil {
+		return false
+	}
+	return rep.Blocked || rep.TotalScore >= 30 || rep.TotalScore >= effThreshold ||
+		rep.RiskLevel == model.RiskLevelCritical || rep.Provenance.IsSecurityTombstone || reportHasVeto(rep)
+}
+
 func runVet(cmd *cobra.Command, args []string) error {
 	if err := validateThreshold(threshold); err != nil {
+		return err
+	}
+	if err := validateOutputFormatFlags(); err != nil {
 		return err
 	}
 	if vetStdin {
@@ -258,11 +296,11 @@ func runVet(cmd *cobra.Command, args []string) error {
 	}
 
 	if !quietOutput || jsonOutput || sarifOutput || isBlocked {
-		var reporter output.Reporter = output.TTYReporter{}
+		var reporter output.Reporter = output.TTYReporter{IncludeAIVSS: aivssOutput}
 		if jsonOutput {
-			reporter = output.JSONReporter{}
+			reporter = output.JSONReporter{IncludeAIVSS: aivssOutput}
 		} else if sarifOutput {
-			reporter = output.SARIFReporter{Version: Version}
+			reporter = output.SARIFReporter{Version: Version, IncludeAIVSS: aivssOutput}
 		}
 
 		if err := reporter.Render(cmd.OutOrStdout(), report); err != nil {
@@ -391,11 +429,14 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 				"total_packages": 0,
 				"allowed":        true,
 			}
-			enc := json.NewEncoder(os.Stdout)
+			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")
 			return enc.Encode(summary)
 		}
-		fmt.Printf("✔ Notice: No external dependencies declared in %s.\n", filePath)
+		if sarifOutput {
+			return (output.BatchSARIFReporter{Version: Version, IncludeAIVSS: aivssOutput}).Render(cmd.OutOrStdout(), nil, nil)
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "✔ Notice: No external dependencies declared in %s.\n", filePath)
 		return nil
 	}
 
@@ -523,20 +564,83 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	}
 
 	if jsonOutput {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(summary); err != nil {
+		if aivssOutput {
+			enrichedReports := make([]*output.EnrichedRiskReport, 0, len(allReports))
+			for _, rep := range allReports {
+				er, eErr := output.EnrichRiskReport(rep)
+				if eErr != nil {
+					return fmt.Errorf("failed to compute AIVSS v1.0 report: %w", eErr)
+				}
+				enrichedReports = append(enrichedReports, er)
+			}
+			enrichedSummary := struct {
+				Lockfile     string                        `json:"lockfile"`
+				TotalScanned int                           `json:"total_scanned"`
+				CleanCount   int                           `json:"clean_count"`
+				WarningCount int                           `json:"warning_count"`
+				BlockedCount int                           `json:"blocked_count"`
+				Integrity    *lockfile.LockfileAuditReport `json:"integrity_audit"`
+				Reports      []*output.EnrichedRiskReport  `json:"reports"`
+			}{
+				Lockfile:     filePath,
+				TotalScanned: len(allReports),
+				CleanCount:   cleanCount,
+				WarningCount: warningCount,
+				BlockedCount: blockedCount,
+				Integrity:    integrityReport,
+				Reports:      enrichedReports,
+			}
+			if err := enc.Encode(enrichedSummary); err != nil {
+				return fmt.Errorf("failed to encode JSON output: %w", err)
+			}
+		} else if err := enc.Encode(summary); err != nil {
 			return fmt.Errorf("failed to encode JSON output: %w", err)
 		}
 	} else if sarifOutput {
-		sarifRep := output.SARIFReporter{Version: Version}
+		var selected []*model.RiskReport
 		for _, rep := range allReports {
-			if rep.TotalScore >= 30 {
-				_ = sarifRep.Render(os.Stdout, rep)
+			if shouldIncludeInBatchSARIF(rep, threshold) {
+				selected = append(selected, rep)
 			}
 		}
+		var extras []output.SARIFExtraFinding
+		if integrityReport != nil {
+			for _, t := range integrityReport.TamperedDeps {
+				ex := output.SARIFExtraFinding{
+					RuleID:  "ARGUS-CHECKSUM-TAMPER",
+					Level:   "error",
+					Message: fmt.Sprintf("Checksum tamper for %s:%s@%s: %s", t.Dependency.Ref.Ecosystem, t.Dependency.Ref.Name, t.Dependency.Ref.Version, t.Reason),
+					URI:     filePath,
+				}
+				if aivssOutput {
+					sc, sErr := output.ScoreQuarryFinding(model.HeuristicFinding{RuleID: "HR-11", Points: 100, Triggered: true})
+					if sErr != nil {
+						return fmt.Errorf("failed to compute AIVSS v1.0 integrity finding: %w", sErr)
+					}
+					ex.AIVSS = &sc
+				}
+				extras = append(extras, ex)
+			}
+		}
+		if err := (output.BatchSARIFReporter{Version: Version, IncludeAIVSS: aivssOutput}).Render(cmd.OutOrStdout(), selected, extras); err != nil {
+			return fmt.Errorf("failed to render SARIF output: %w", err)
+		}
 	} else {
-		renderLockfileSummary(os.Stdout, filePath, summary.TotalScanned, cleanCount, warningCount, blockedCount, integrityReport, allReports)
+		renderLockfileSummary(cmd.OutOrStdout(), filePath, summary.TotalScanned, cleanCount, warningCount, blockedCount, integrityReport, allReports)
+		if aivssOutput && !quietOutput {
+			for _, r := range allReports {
+				if shouldIncludeInBatchSARIF(r, threshold) {
+					sc, sErr := output.ScoreRiskReport(r)
+					if sErr != nil {
+						return fmt.Errorf("failed to compute AIVSS v1.0 summary: %w", sErr)
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "  • AIVSS %s@%s: %s\n", ux.SanitizeTerminalText(r.Package), ux.SanitizeTerminalText(r.ResolvedVersion), output.FormatAIVSSSummaryLine(sc))
+				}
+			}
+		}
 	}
 
 	if blockedCount > 0 {
@@ -550,7 +654,7 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	return nil
 }
 
-func renderLockfileSummary(w *os.File, filePath string, total, clean, warning, blocked int, integrity *lockfile.LockfileAuditReport, reports []*model.RiskReport) {
+func renderLockfileSummary(w io.Writer, filePath string, total, clean, warning, blocked int, integrity *lockfile.LockfileAuditReport, reports []*model.RiskReport) {
 	headerStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(lipgloss.Color("#FAFAFA")).
@@ -776,39 +880,117 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	if jsonOutput {
-		summary := struct {
-			Mode           string                   `json:"mode"`
-			Allowed        bool                     `json:"allowed"`
-			WeaponizedDiff *gitdiff.DiffAuditReport `json:"weaponized_diff"`
-			TotalImports   int                      `json:"total_imports"`
-			CleanImports   int                      `json:"clean_imports"`
-			WarningImports int                      `json:"warning_imports"`
-			BlockedImports int                      `json:"blocked_imports"`
-			ImportReports  []*model.RiskReport      `json:"import_reports"`
-		}{
-			Mode:           modeStr,
-			Allowed:        overallAllowed,
-			WeaponizedDiff: weaponReport,
-			TotalImports:   len(allImportReports),
-			CleanImports:   cleanCount,
-			WarningImports: warningCount,
-			BlockedImports: blockedCount,
-			ImportReports:  allImportReports,
-		}
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(summary); err != nil {
-			return fmt.Errorf("failed to encode JSON diff output: %w", err)
-		}
-	} else if sarifOutput {
-		sarifRep := output.SARIFReporter{Version: Version}
-		for _, rep := range allImportReports {
-			if rep.TotalScore >= 30 {
-				_ = sarifRep.Render(os.Stdout, rep)
+		if aivssOutput {
+			enrichedDiff, dErr := output.EnrichDiffAuditReport(weaponReport)
+			if dErr != nil {
+				return fmt.Errorf("failed to compute AIVSS v1.0 diff report: %w", dErr)
+			}
+			enrichedImports := make([]*output.EnrichedRiskReport, 0, len(allImportReports))
+			for _, rep := range allImportReports {
+				er, eErr := output.EnrichRiskReport(rep)
+				if eErr != nil {
+					return fmt.Errorf("failed to compute AIVSS v1.0 import report: %w", eErr)
+				}
+				enrichedImports = append(enrichedImports, er)
+			}
+			enrichedSummary := struct {
+				Mode           string                          `json:"mode"`
+				Allowed        bool                            `json:"allowed"`
+				WeaponizedDiff *output.EnrichedDiffAuditReport `json:"weaponized_diff"`
+				TotalImports   int                             `json:"total_imports"`
+				CleanImports   int                             `json:"clean_imports"`
+				WarningImports int                             `json:"warning_imports"`
+				BlockedImports int                             `json:"blocked_imports"`
+				ImportReports  []*output.EnrichedRiskReport    `json:"import_reports"`
+			}{
+				Mode:           modeStr,
+				Allowed:        overallAllowed,
+				WeaponizedDiff: enrichedDiff,
+				TotalImports:   len(allImportReports),
+				CleanImports:   cleanCount,
+				WarningImports: warningCount,
+				BlockedImports: blockedCount,
+				ImportReports:  enrichedImports,
+			}
+			if err := enc.Encode(enrichedSummary); err != nil {
+				return fmt.Errorf("failed to encode JSON diff output: %w", err)
+			}
+		} else {
+			summary := struct {
+				Mode           string                   `json:"mode"`
+				Allowed        bool                     `json:"allowed"`
+				WeaponizedDiff *gitdiff.DiffAuditReport `json:"weaponized_diff"`
+				TotalImports   int                      `json:"total_imports"`
+				CleanImports   int                      `json:"clean_imports"`
+				WarningImports int                      `json:"warning_imports"`
+				BlockedImports int                      `json:"blocked_imports"`
+				ImportReports  []*model.RiskReport      `json:"import_reports"`
+			}{
+				Mode:           modeStr,
+				Allowed:        overallAllowed,
+				WeaponizedDiff: weaponReport,
+				TotalImports:   len(allImportReports),
+				CleanImports:   cleanCount,
+				WarningImports: warningCount,
+				BlockedImports: blockedCount,
+				ImportReports:  allImportReports,
+			}
+			if err := enc.Encode(summary); err != nil {
+				return fmt.Errorf("failed to encode JSON diff output: %w", err)
 			}
 		}
+	} else if sarifOutput {
+		var selected []*model.RiskReport
+		for _, rep := range allImportReports {
+			if shouldIncludeInBatchSARIF(rep, threshold) {
+				selected = append(selected, rep)
+			}
+		}
+		var extras []output.SARIFExtraFinding
+		if weaponReport != nil {
+			for _, f := range weaponReport.Findings {
+				level := "note"
+				switch f.Severity {
+				case gitdiff.DiffSeverityCritical:
+					level = "error"
+				case gitdiff.DiffSeverityHigh:
+					level = "warning"
+				}
+				ex := output.SARIFExtraFinding{
+					RuleID:  "ARGUS-DIFF-" + strings.ToUpper(strings.ReplaceAll(f.Category, " ", "_")),
+					Level:   level,
+					Message: fmt.Sprintf("[%s] %s: %s", f.Severity, f.Category, f.Description),
+					URI:     f.File,
+				}
+				if aivssOutput {
+					sc, sErr := output.ScoreDiffFinding(f)
+					if sErr != nil {
+						return fmt.Errorf("failed to compute AIVSS v1.0 diff finding: %w", sErr)
+					}
+					ex.AIVSS = &sc
+				}
+				extras = append(extras, ex)
+			}
+		}
+		if err := (output.BatchSARIFReporter{Version: Version, IncludeAIVSS: aivssOutput}).Render(cmd.OutOrStdout(), selected, extras); err != nil {
+			return fmt.Errorf("failed to render SARIF diff output: %w", err)
+		}
 	} else {
-		renderDiffVetSummary(os.Stdout, modeStr, weaponReport, len(allImportReports), cleanCount, warningCount, blockedCount, allImportReports, candidateMap)
+		renderDiffVetSummary(cmd.OutOrStdout(), modeStr, weaponReport, len(allImportReports), cleanCount, warningCount, blockedCount, allImportReports, candidateMap)
+		if aivssOutput && !quietOutput {
+			if weaponReport != nil {
+				for _, f := range weaponReport.Findings {
+					sc, sErr := output.ScoreDiffFinding(f)
+					if sErr != nil {
+						return fmt.Errorf("failed to compute AIVSS v1.0 diff summary: %w", sErr)
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "  • AIVSS %s (%s): %s\n", ux.SanitizeTerminalText(f.File), ux.SanitizeTerminalText(f.Category), output.FormatAIVSSSummaryLine(sc))
+				}
+			}
+		}
 	}
 
 	if weaponizedBlocked || blockedCount > 0 {
@@ -822,7 +1004,7 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func renderDiffVetSummary(w *os.File, modeStr string, weaponReport *gitdiff.DiffAuditReport, totalImports, clean, warning, blocked int, reports []*model.RiskReport, candidates map[string]ast.ImportCandidate) {
+func renderDiffVetSummary(w io.Writer, modeStr string, weaponReport *gitdiff.DiffAuditReport, totalImports, clean, warning, blocked int, reports []*model.RiskReport, candidates map[string]ast.ImportCandidate) {
 	headerStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(lipgloss.Color("#FAFAFA")).
@@ -1019,6 +1201,9 @@ func runVetStdin(cmd *cobra.Command) error {
 			enc.SetIndent("", "  ")
 			return enc.Encode(empty)
 		}
+		if sarifOutput {
+			return (output.BatchSARIFReporter{Version: Version, IncludeAIVSS: aivssOutput}).Render(out, nil, nil)
+		}
 		if !quietOutput {
 			fmt.Fprintln(out, "✔ Notice: No packages provided on stdin.")
 		}
@@ -1193,39 +1378,80 @@ func runVetStdin(cmd *cobra.Command) error {
 	}
 
 	if jsonOutput {
-		summary := struct {
-			Mode         string              `json:"mode"`
-			TotalScanned int                 `json:"total_scanned"`
-			CleanCount   int                 `json:"clean_count"`
-			WarningCount int                 `json:"warning_count"`
-			BlockedCount int                 `json:"blocked_count"`
-			Reports      []*model.RiskReport `json:"reports"`
-		}{
-			Mode:         "stdin",
-			TotalScanned: len(allReports),
-			CleanCount:   cleanCount,
-			WarningCount: warningCount,
-			BlockedCount: blockedCount,
-			Reports:      allReports,
-		}
 		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(summary); err != nil {
-			return fmt.Errorf("failed to encode stdin JSON output: %w", err)
+		if aivssOutput {
+			enrichedReports := make([]*output.EnrichedRiskReport, 0, len(allReports))
+			for _, rep := range allReports {
+				er, eErr := output.EnrichRiskReport(rep)
+				if eErr != nil {
+					return fmt.Errorf("failed to compute AIVSS v1.0 stdin report: %w", eErr)
+				}
+				enrichedReports = append(enrichedReports, er)
+			}
+			enrichedSummary := struct {
+				Mode         string                       `json:"mode"`
+				TotalScanned int                          `json:"total_scanned"`
+				CleanCount   int                          `json:"clean_count"`
+				WarningCount int                          `json:"warning_count"`
+				BlockedCount int                          `json:"blocked_count"`
+				Reports      []*output.EnrichedRiskReport `json:"reports"`
+			}{
+				Mode:         "stdin",
+				TotalScanned: len(allReports),
+				CleanCount:   cleanCount,
+				WarningCount: warningCount,
+				BlockedCount: blockedCount,
+				Reports:      enrichedReports,
+			}
+			if err := enc.Encode(enrichedSummary); err != nil {
+				return fmt.Errorf("failed to encode stdin JSON output: %w", err)
+			}
+		} else {
+			summary := struct {
+				Mode         string              `json:"mode"`
+				TotalScanned int                 `json:"total_scanned"`
+				CleanCount   int                 `json:"clean_count"`
+				WarningCount int                 `json:"warning_count"`
+				BlockedCount int                 `json:"blocked_count"`
+				Reports      []*model.RiskReport `json:"reports"`
+			}{
+				Mode:         "stdin",
+				TotalScanned: len(allReports),
+				CleanCount:   cleanCount,
+				WarningCount: warningCount,
+				BlockedCount: blockedCount,
+				Reports:      allReports,
+			}
+			if err := enc.Encode(summary); err != nil {
+				return fmt.Errorf("failed to encode stdin JSON output: %w", err)
+			}
 		}
 	} else if sarifOutput {
-		sarifRep := output.SARIFReporter{Version: Version}
+		var selected []*model.RiskReport
 		for _, rep := range allReports {
-			if rep.TotalScore >= 30 {
-				_ = sarifRep.Render(out, rep)
+			if shouldIncludeInBatchSARIF(rep, effThreshold) {
+				selected = append(selected, rep)
 			}
+		}
+		if err := (output.BatchSARIFReporter{Version: Version, IncludeAIVSS: aivssOutput}).Render(out, selected, nil); err != nil {
+			return fmt.Errorf("failed to render stdin SARIF output: %w", err)
 		}
 	} else if !quietOutput || blockedCount > 0 {
 		fmt.Fprintf(out, "ARGUS STDIN VET (%d packages): clean=%d warning=%d blocked=%d\n",
 			len(allReports), cleanCount, warningCount, blockedCount)
 		for _, r := range allReports {
-			if r.TotalScore >= 30 {
-				fmt.Fprintf(out, "  • [%s] %s (%d/100 %s)\n", r.Ecosystem, r.Package, r.TotalScore, r.RiskLevel)
+			if shouldIncludeInBatchSARIF(r, effThreshold) {
+				if aivssOutput {
+					sc, sErr := output.ScoreRiskReport(r)
+					if sErr != nil {
+						return fmt.Errorf("failed to compute AIVSS v1.0 stdin summary: %w", sErr)
+					}
+					fmt.Fprintf(out, "  • [%s] %s (%d/100 %s) | AIVSS %s\n", ux.SanitizeTerminalText(string(r.Ecosystem)), ux.SanitizeTerminalText(r.Package), r.TotalScore, r.RiskLevel, output.FormatAIVSSSummaryLine(sc))
+					continue
+				}
+				fmt.Fprintf(out, "  • [%s] %s (%d/100 %s)\n", ux.SanitizeTerminalText(string(r.Ecosystem)), ux.SanitizeTerminalText(r.Package), r.TotalScore, r.RiskLevel)
 			}
 		}
 	}
