@@ -1,0 +1,513 @@
+{
+  "schema_version": "argus-rulepack-v1",
+  "pack_version": "2026.12.27.1",
+  "min_argus_version": "0.12.12",
+  "created_at": "2026-12-27T17:55:00Z",
+  "files": [
+    {
+      "path": "agent_exfiltration_via_curl.yaml",
+      "sha512": "299cda101917f06e0877ca3fa2c8487036d4f8965f8184ba3df17b080cc8477609ee736e2955c1a812db7112179d1955b1a65ee9769452d7b1059a3bbb8ac63f",
+      "size": 562
+    },
+    {
+      "path": "agent_stealer_credential_ssh_pattern.yaml",
+      "sha512": "3a6d77cfa05e17f8900d6db3244bbdb9f049e22d0bda524ec9c841323aa01efe2b07dde29ce4b51f96406f5525bb69f5b0bc70fa55136ad7a24ae04fc05a9112",
+      "size": 1732
+    },
+    {
+      "path": "ai_hallucination_slopsquatting.yaml",
+      "sha512": "64e03b7cec1f3fbc58c80bc7dedbfc66acfc73489df4eda6392afde97a57e9ede58c9f33fbcb57dfc0a7c00b8109960ad23fed0a396058eb44dea628afbd7254",
+      "size": 645
+    },
+    {
+      "path": "git_lfs_config_rce.yaml",
+      "sha512": "039125464bcb80eb94b500b8ddd285dc70b81053e551861a6b53a6350c6381795c70435819d7283b145cc2e8c7eac133df0692fe03a6a9052665ad498436256d",
+      "size": 553
+    },
+    {
+      "path": "gosaml2_dos_prevention.yaml",
+      "sha512": "7cb1d6f90309a35f41a6ad739cb024745be7301d238096711e3089d51e3988659c0b8df36e3211a0571b878b198415990d399c9b439749fed6096373aefa6381",
+      "size": 472
+    },
+    {
+      "path": "klever_go_bls_quorum_bypass.yaml",
+      "sha512": "98d5e69ba51958b0e485ae9d039a904e515290171d30923569f878fb0203d6b521bfcfaa94686f2fadb73f1225f9ff51c91f38f09b80c761a3cea671f45a8a3e",
+      "size": 524
+    },
+    {
+      "path": "nats_leaf_trace_bypass.yaml",
+      "sha512": "8980ed6682647d931fd066758ad0de09b9e7e81cab1902e28f8a6769042a488cf2a64e8c30dc151ad97e1ce79c0f50c83488488e7ce7b699259820f909a687ec",
+      "size": 554
+    },
+    {
+      "path": "nats_mqtt_bypass.yaml",
+      "sha512": "8b79b797edb3fcab8ced5abc5a3ebaea5db4384c985cd2b64a22d1af24917059de06df4795882236979efa4b2873efa7e6e048e7e92daaa4ca49c5430ca02c40",
+      "size": 474
+    },
+    {
+      "path": "npm_malware_ceaser_baileys.yaml",
+      "sha512": "70ba11b61cbd992a2c59c4a6a592541477d638b94f822ec02de565fea9ea3587f202f81290452e80c13160c1935ec9e7f10f66e428c03ee9409341ba3c165724",
+      "size": 454
+    },
+    {
+      "path": "pypi_malware_suki_zov.yaml",
+      "sha512": "e995ccae2dcc99b25aecb0b440525801a3889ec813750e7d03a21711a5427cd60067bd5c114cbb91ca681447ad39b34959e60eedd099afaa3213e22061bce388",
+      "size": 448
+    },
+    {
+      "path": "radar_ghsa_25v4_hrwm_qj9f.yaml",
+      "sha512": "f900692a6914c7ee45b489c5b688f6b72c459b877a6152019c270820444e784e59f62d77d3cebeada063ac373b72a3083c4dcb7c9f1a43d5e700527ddb64c052",
+      "size": 622
+    },
+    {
+      "path": "radar_ghsa_2crx_44xc_8wq7.yaml",
+      "sha512": "86a43f5740328ad249d89b608ac6908f36b9ee5f02c6a156009695f3d77411565ac28a4d8a14e8c08776dc69094a88fb49e8ba3be27df2acb80953cf1b782f56",
+      "size": 612
+    },
+    {
+      "path": "radar_ghsa_2cv2_jjxv_85fg.yaml",
+      "sha512": "cd70ce134d0138b69251f5bfba4b29637ec7772d287639bf72d9b21a3b734ac86b3e24077d9383897784ede7cd54bd3c71e62fafaebd7775564d798a44131098",
+      "size": 473
+    },
+    {
+      "path": "radar_ghsa_2grc_qr7q_6m36.yaml",
+      "sha512": "ec6f036ef23c9691f14a20a440e92f039438880df13675f8cf4287339698ee24edd754b81dcafebaa49fc355e5c0f1142b9b2db2af8cfb12369a976ab9a7d754",
+      "size": 550
+    },
+    {
+      "path": "radar_ghsa_395p_pj7r_jm42.yaml",
+      "sha512": "b82c2410cce6cec3aa517e81ee0f2fc0a794024fd1c0cbb01b8431d368c260c476e83395630cbe75368966a56368ff101d721a1bd8eb663fb5772d041925ff86",
+      "size": 535
+    },
+    {
+      "path": "radar_ghsa_3g5q_cfh2_cq67.yaml",
+      "sha512": "f25f2ddce81a834f8805226be924787ab2b5242e0b284e30e6a59a94f6d8230d9b4dbc7384a4d684cdc7050623bfaec0280dcf944c4458856c58353b952fa92b",
+      "size": 622
+    },
+    {
+      "path": "radar_ghsa_3wh4_j44w_pg92.yaml",
+      "sha512": "9432bad9a84ba5732a79553235ed93561c07224b1cafead2f557ee8c08eb3550ec59dc121f3ce503a00921c755b35e4bb092f27f24a95d8f03de8bea5616c90f",
+      "size": 592
+    },
+    {
+      "path": "radar_ghsa_4hrh_34w3_5ww8.yaml",
+      "sha512": "cd16c40e41c0a4c76f2c1f0de028546f2cbff96559a3a5dae51f2debe940fb8a8da7a46c445ed6e7c0c67ca10791c598b8dfbe2201b0078185a0917251acfee6",
+      "size": 555
+    },
+    {
+      "path": "radar_ghsa_4x64_245j_54h4.yaml",
+      "sha512": "d5db6bfbc001aa5604c3bb9e7a81119894d266be0c3b4825fe24d3eae86b81c7719dcab76b9c008ee4b71a4109dca89b6fb36999d1f92d579df9e1892f287d20",
+      "size": 576
+    },
+    {
+      "path": "radar_ghsa_53pm_wgxf_c6qf.yaml",
+      "sha512": "06ce7776d482c618c1dd977f2641ad06a0d03783feebcc593c8f5c06700bb84aaa8c93400096fba8f8026b36c21f43e7551da62175eb186db56e908d3022c68e",
+      "size": 554
+    },
+    {
+      "path": "radar_ghsa_55vq_g34m_xp8f.yaml",
+      "sha512": "b3f3f6fb2d5038bc7cbedf7ed91af65582fedfd351f4343df0199d5f7ea7416ee6ca44a85b2e8bfd4733c642da1e029ad483528d17d37ea35c1abee103bb0c58",
+      "size": 589
+    },
+    {
+      "path": "radar_ghsa_5948_5q78_cvg6.yaml",
+      "sha512": "3d202bf4d4847f21a709d5746b974f6bb3512afdc456b4703edd6ae73ca53eb66e65b2bfd744d4372aba79f0e050aaa5d6a08b63287d6427ceaa6616450e08e5",
+      "size": 488
+    },
+    {
+      "path": "radar_ghsa_5jp3_339h_vxqw_cargo_crw_renderer_e6bf4d2b.yaml",
+      "sha512": "2416d88c4963ea46d280cbfd773ff7ed339ce4940e6dc2e57507405837ec39ea3894edcee8448e8bed18591a017a0659c755faee0acd00f4d0c56cea1a3e40f5",
+      "size": 627
+    },
+    {
+      "path": "radar_ghsa_5jp3_339h_vxqw_cargo_crw_server_3fc1b191.yaml",
+      "sha512": "1b70b48665f43d52d9a4692ddde8624b94ab7ab55bbc6da8b8762546e058bd085ff9f85ea9117aeb76b221435146ea39118d5d96cef6dec0121ef577058a4c45",
+      "size": 624
+    },
+    {
+      "path": "radar_ghsa_5qxg_3g64_7g62.yaml",
+      "sha512": "6933d592d19d4e6efff87be5b2654be67ae68d7f9ca82ca04062bab8e0f378cb159917d0024d88a42faa7b780841f608ce476d72484baa60ab2c12368deb8807",
+      "size": 519
+    },
+    {
+      "path": "radar_ghsa_637h_v79h_mvqf.yaml",
+      "sha512": "0994bad9b3fcda6d9a4445863c7de65a03774747c0be2678359effa84a4827be8331f8fb3ec98a44e4e2bc4a1e8cedce4dfca9cea52910740971326841cd8513",
+      "size": 575
+    },
+    {
+      "path": "radar_ghsa_6j45_w2wp_gg6g.yaml",
+      "sha512": "85cca93b3c56856d7795afaec215f60b834533580d7b5d67e6c94c36d4be4c706844d5b48aad7b4822dc57eb8813d79cdc84044952ac35a414810f3e491e9632",
+      "size": 562
+    },
+    {
+      "path": "radar_ghsa_6jjj_57g2_ph6c.yaml",
+      "sha512": "abfaef2abfba21ada1c3cbafe682fa235b1f9d34967b17b4c48b006458b3bcc0fd1b5213442d2dcc570f3f7d4367e6bb146693f3f80295898b176e9a90c8db89",
+      "size": 536
+    },
+    {
+      "path": "radar_ghsa_6ppq_9x26_5r92.yaml",
+      "sha512": "0aab8ddb82aea5426c0425ab37a5b4709825b902cfc34e9232306fcebe587959c2a1f66b95cf14460cdb7ec004dd136a392d2d290b769e8f090cda941570700d",
+      "size": 551
+    },
+    {
+      "path": "radar_ghsa_783c_g97w_mq7q.yaml",
+      "sha512": "777ac73d6a7e110cc332ad31ab9f835c37062eb52851a17c649fe04a9d6fe87f5d4bed34445ef47d2627b0374bd5f731b8748936d5e453f09dbb300e776bd265",
+      "size": 498
+    },
+    {
+      "path": "radar_ghsa_786j_gfwp_vhm5_npm_fy_core_base_fed8208d.yaml",
+      "sha512": "6da0819809bcdcca4493da2f8f469244357e8defed95c4f16126a471d8bd5fa512b105882f01c6be16aff5ebd2c7745336ba023e027e1d8671e9350f813cf242",
+      "size": 693
+    },
+    {
+      "path": "radar_ghsa_786j_gfwp_vhm5_npm_intlify_core_f26bfe29.yaml",
+      "sha512": "68be1218f21a0d54f62cc4632d17f826d6f6516abdf2cecd9fdbb331400be585900f7aa48c388b318a46f70f589404f2cb6e9c572aff9be2fffae6bf65703af2",
+      "size": 681
+    },
+    {
+      "path": "radar_ghsa_786j_gfwp_vhm5_npm_ite_vue_i18n_c1118c0a.yaml",
+      "sha512": "2f2f00f4ac9e135cf63c72b785233e30f6d1a7aeed1a0883d23858b49b4e75d82d1650a59e6e0d339116fe122ec0d9284208600a72c87cbbbed8ccc3a107e830",
+      "size": 689
+    },
+    {
+      "path": "radar_ghsa_786j_gfwp_vhm5_npm_tlify_shared_998f6ac7.yaml",
+      "sha512": "2804f61709a6cfcc746366d41f6488aba4165940f92bc44666adc225b98d5c55c35c63a84aa271d527260be6cc88c66c21a61593bc0b199925625eba45fba7c0",
+      "size": 685
+    },
+    {
+      "path": "radar_ghsa_786j_gfwp_vhm5_npm_ue_i18n_core_cbb44646.yaml",
+      "sha512": "b00b7dd9e0335a6acdb17ba07b0546dc327339a4423649e93078b270a524cc68892ef9bee928bc2e5e9005494197cf247f7308a2a2a35e4686de35e9385db3c8",
+      "size": 703
+    },
+    {
+      "path": "radar_ghsa_786j_gfwp_vhm5_npm_vue_i18n_abcc9f9f.yaml",
+      "sha512": "b12f7d4f08557c50daccbac5f49ddb629b72021a8c09252b3f552caa372f354668a09fdc7f4d228d4dc05e941fbfeb6e18145f108955302ac65cb67a3c813d51",
+      "size": 669
+    },
+    {
+      "path": "radar_ghsa_82ww_mx23_fmq6.yaml",
+      "sha512": "8e19f97e84293607a6f47bd967d64c1ca9e3644c43cd7aeddcfab9dbe0180e0084e661c0dff3a46825574d0ba9852e7d6fad61ac7d01fc10578a95f673290d0b",
+      "size": 573
+    },
+    {
+      "path": "radar_ghsa_859w_52fx_hcm6.yaml",
+      "sha512": "6a2ed985f9dcde2ce8c3bf3a7c4e9fe8552a2ebea9d9f7bb5248c1decd889be21648cd0694a6f0e9925ba326a5cdcc2198f2db947d50f44452e75fb723ed25c2",
+      "size": 566
+    },
+    {
+      "path": "radar_ghsa_8cg3_r6g9_fpg2.yaml",
+      "sha512": "525969d4fac5c49db1234651788d9b948e183353afe54a2d61946897006b9d2517484cd0765ce69322b3ee51417641b94df91a9343aa1f31f411b15a68541afe",
+      "size": 589
+    },
+    {
+      "path": "radar_ghsa_8hwc_9vw4_p6q9.yaml",
+      "sha512": "e160bc321b9e2aeb5f923baf02cbd2717e6553348510f5f6673e529e04fe47575c3a26047e4f27a90c9c1b231dc308230f51b7ff4c3c0f1ca0be48d2e40a6af4",
+      "size": 575
+    },
+    {
+      "path": "radar_ghsa_8jw7_82jp_wr2c.yaml",
+      "sha512": "8855f6646c96bce1652b9dfdef9cbc64e5da36944669652173bb85a28e2a833f263af4e082bc1c80779007a560bfd20d04c86562a0c5b84e5b781714ba4fc180",
+      "size": 622
+    },
+    {
+      "path": "radar_ghsa_8q4p_mhxr_fq83.yaml",
+      "sha512": "33fc01b7585d63349c02e46f4e5596f38cba49efaa967dab7bff3ced85ecc42480999edccb893084236874a968c633cb24a4026ec81f2e90de0943dac08a40fc",
+      "size": 536
+    },
+    {
+      "path": "radar_ghsa_8wcq_xq25_7fhm.yaml",
+      "sha512": "599d4dec89f2f3e3aaff4e8765a3233d880ffa06898b90a97b59e33dc12b2ddaae25af021147c69d6d8795bc6805968adf22b4bc7e45f62de20836afce932ae9",
+      "size": 542
+    },
+    {
+      "path": "radar_ghsa_9239_v992_p74f.yaml",
+      "sha512": "ae4dd2c005c99f13ab27ab8d5cf010d391bd84a21b9feea8a6e2c8b572a09707d826918f09544cfb952762eab1c260a68b10d5d08e5a8a43340f54b5e5bd42da",
+      "size": 528
+    },
+    {
+      "path": "radar_ghsa_92r4_rpw3_7cwm.yaml",
+      "sha512": "f647f79afdf29d13f9003a25345b2d3017de122c53468ed62de5d3cbc734295a573002cdfd65e2cbd79ec575786a9dbb170b233c45c70b52209235131d8740a9",
+      "size": 556
+    },
+    {
+      "path": "radar_ghsa_94v4_2fvf_ff8p.yaml",
+      "sha512": "1a73652f828e762dfa551ad7d088e9c026d81919b3fb184ec505f27c5643845171843396985959231db50409e20ef3bf7a5ee3bcd6316a00ee7ec4fdb5505e45",
+      "size": 561
+    },
+    {
+      "path": "radar_ghsa_955h_xwp6_26x3.yaml",
+      "sha512": "1f2af2ef64b55582dac5a55832f1b31697f29cc7b88df3b0ec6c038724fd71b354ff008d9a7712188ffdb3ed492e85f6adfe5b9cb86fdb4e7c711274a94428b6",
+      "size": 579
+    },
+    {
+      "path": "radar_ghsa_96f3_j94p_x9jv.yaml",
+      "sha512": "f17819581c2f03926cff21420be67399c63dc91505b88933459f93fba8be96564ea4ae77d6cfcaa7918ce5f4c5af3437662e6a9311e89a1f08d2d12589c49197",
+      "size": 595
+    },
+    {
+      "path": "radar_ghsa_976q_w6ch_6w82.yaml",
+      "sha512": "bb815b8541e384e4bd48647d4afbae058ab663b2b82973c4f9f4b69bd8628f6177120def41451ea7689615a578ff6614c8885614206b8e8f5e9deedf1c1b61ec",
+      "size": 582
+    },
+    {
+      "path": "radar_ghsa_984c_w4rc_mv87.yaml",
+      "sha512": "73ec072d8c5fe238c196130d63115827e8512de77a9d4e0ec4cdddf8548d47e4d5ebb2c661ae58a1955eb872edcc0c60dcc6389cd0d4638b5806e1448fe163a9",
+      "size": 541
+    },
+    {
+      "path": "radar_ghsa_9rv8_9hvg_92mq.yaml",
+      "sha512": "f4e38716641ef4044d639c5bf7dfff9bda80e1372b41fc0244ec4de487835c58ac11eef6da465b517a1f6c52ba43d45e4b6a9011e8d555a41f1d45619353a9d5",
+      "size": 518
+    },
+    {
+      "path": "radar_ghsa_c4hm_4h84_2cf3.yaml",
+      "sha512": "1b8d164a3bef78f809bc0672746a08f914556cf62e5a766df25b6b44975f549a302c77f9375ee25eb9e52e1ac2efdcea955461f261d87262150dba86c45325f5",
+      "size": 544
+    },
+    {
+      "path": "radar_ghsa_cjhf_76h2_4hwg_npm_e_memory_mcp_027930f0.yaml",
+      "sha512": "ff737fb0bba6adfa69862d99cc7826a9032bfc24e6c89d98737e275c6fd715fe72ba679fe9fa5932bda3bc116a78fd46c8ef073b39b49d3dde6f1a09d8de4d59",
+      "size": 612
+    },
+    {
+      "path": "radar_ghsa_cjhf_76h2_4hwg_pypi_e_memory_mcp_eddfaeec.yaml",
+      "sha512": "c489fb71d24b0bd9bc1e272521022fbc00a4131e7aafef51d33fe216dc06a3fa80f354233df62890430293f88a540d3d059e0184708395c675ad6a6041add4c8",
+      "size": 614
+    },
+    {
+      "path": "radar_ghsa_crj3_q72p_ggqm.yaml",
+      "sha512": "2d69714e62d6494f58494e3393c094ecca74d6042da8e1790f03b066fd7a9356cc98aa296cb0d684c6553bc5388a579f0e04c9a18196083a83d1b82877cd60e7",
+      "size": 545
+    },
+    {
+      "path": "radar_ghsa_cx2x_xp53_fq3w.yaml",
+      "sha512": "57b7044f8e62f007416fad134247c5ca9a6185015e081c146f1d21841178cc29e0ba6901c069bf8416091d27dc4a61c001af6b5c3e15b8b6eff3f9d57a096e20",
+      "size": 527
+    },
+    {
+      "path": "radar_ghsa_f35j_rhxv_rf2j_npm_d9_directus9_b4541164.yaml",
+      "sha512": "ef176a195f1290df0c29c5b5b1371e6d25f67b13fdd717b81bae112dce2f6f74828813e7899eb934b54fc215e007354121bedaff214ab89b6cfffb110f2f8fa0",
+      "size": 530
+    },
+    {
+      "path": "radar_ghsa_f35j_rhxv_rf2j_npm_wbce_d9_api_4bdc9c9b.yaml",
+      "sha512": "2faa9492bb62f65bdaf68070bbd0a5f3ae2993cc4cd6a547369250b821a2f540decb05cbb2f9a2f7041522759c55277634b7e72f130de6ea823cb9c8b8b19c78",
+      "size": 516
+    },
+    {
+      "path": "radar_ghsa_fc57_wfhg_7c2w.yaml",
+      "sha512": "7db2d2bd029cc7a2671f24005e12bb28e0e38faa55af662fcd777a529aafe3cd5b67e2d9c9e1f8528502755bab4f5f31e4eee1b87af233f892b2e56f6d123c31",
+      "size": 521
+    },
+    {
+      "path": "radar_ghsa_fph3_ppxq_vg3g.yaml",
+      "sha512": "fa46146ad90c644154a20ceba250cd6bc256b8c3b1fb354449d04084c08883f1dd92b0192c8eddc75f6c249b49677378feb88c9261e6460404a31f12d0b71ce6",
+      "size": 578
+    },
+    {
+      "path": "radar_ghsa_gf6w_6mxv_5fj4.yaml",
+      "sha512": "03c83c94c46b86b4516df12bf9fae6122fe9f28ca2f7e1506bcb5a7886ec37610bd283aa1085bc9daf825d5163a5aedd061f86fd4915efdffbb5b6c52d5f123b",
+      "size": 619
+    },
+    {
+      "path": "radar_ghsa_gr6h_4wpf_xp52.yaml",
+      "sha512": "d05b65106f4e297ac9fc0f0d18e8ac9ba52a7f4e2acb6b078c30c8a4629311f24825c7c22d751ec3df496d6ebebea87009fe66f03c105617c8b934826ce10498",
+      "size": 574
+    },
+    {
+      "path": "radar_ghsa_gxhm_8569_26mq.yaml",
+      "sha512": "295eb750093dd0f39e128e5be318dadd7b8158b7a1632868dc44c9f3c0d817a27c31173b515db1570f6b0de87dc8c8bdabbcd10a95bd846b204fb18301e37c9d",
+      "size": 623
+    },
+    {
+      "path": "radar_ghsa_jjv7_h974_mjch.yaml",
+      "sha512": "c911557aeb2b76af93fa54d5769712882990a906e2b799c5d3fdce5ce7425bbd82f1608a844100baff2742238a1a9e08b397fee0bee4d64447803b03c8a3cba1",
+      "size": 635
+    },
+    {
+      "path": "radar_ghsa_jwjq_c2gw_w78m.yaml",
+      "sha512": "aa79e54e2c6cbbc989e40519259cf5a45adf55988b8b748276ad64488225d5e62a5f6a9deb46260bf86ef20e781eb914ea8f35e6813bc3084a41bfbe214a708f",
+      "size": 496
+    },
+    {
+      "path": "radar_ghsa_m5q4_q9rr_m3vr.yaml",
+      "sha512": "1a8308d8e4409ec5ece6594a358cf7badc0a157614e7a865fa2a06a4e380981541dc5daa16debb7cbb0dc2ee5854f9038035aef723274a62cb5b20e81dbacc74",
+      "size": 590
+    },
+    {
+      "path": "radar_ghsa_m6qr_m48x_3xhh.yaml",
+      "sha512": "0196f54d6ce52dbd708cc2515ecc2852f2ce160d697f59e28673d49d7955010fdfaf2543c892d8a9ab130ebe12ce614c37b35fcd3ddf202f114c3091731c583b",
+      "size": 554
+    },
+    {
+      "path": "radar_ghsa_mp7h_j8pr_w35w_npm__i18n_bridge_017506ba.yaml",
+      "sha512": "6c84fbf3789d13a020974f3854ecf79bb34ad8d8530b2c85d05e0fc594681966f34fe6aeee5eef99792fb870edc84948c017a860b9fc7de08fd6f4bc87bb1d71",
+      "size": 627
+    },
+    {
+      "path": "radar_ghsa_mp7h_j8pr_w35w_npm_ite_vue_i18n_c1118c0a.yaml",
+      "sha512": "3c2af33097ea7e5db9fd3e0763b250ab1ef27bd1e181441d757a6dc171132d213e3f12695f619b773bbfa5454d207f407795e26744e517bf37fbcb6e01fb30f0",
+      "size": 675
+    },
+    {
+      "path": "radar_ghsa_mp7h_j8pr_w35w_npm_ue_i18n_core_cbb44646.yaml",
+      "sha512": "82a592166bfd4ec303d865b14536c2ba32cfc632a3511aaecdcaeb34036c2beb64116c2ca30d39d294c8492c4185b9f637affc59ae7425383ffce94302867728",
+      "size": 689
+    },
+    {
+      "path": "radar_ghsa_mp7h_j8pr_w35w_npm_vue_i18n_abcc9f9f.yaml",
+      "sha512": "bd84e6b11844da8e0629a1a860c032945a348eb54aca936a32e06a71d483f3c4587d8ee6d5bab2609d18e8cb978c5fdc990e65551fadd1883d383429e9466020",
+      "size": 666
+    },
+    {
+      "path": "radar_ghsa_p4f5_76q4_ffq7_npm_vite_cac59b6f.yaml",
+      "sha512": "142c2cb7fb77c781ae93e486f8702bfb641b3a6028cc65e252f9078aed53e09e5a53d2ad0c62d831cdb517f988e8dee15308bcb361692d06579aa69a3fc3ad9f",
+      "size": 616
+    },
+    {
+      "path": "radar_ghsa_p4f5_76q4_ffq7_npm_vite_plus_97b230d8.yaml",
+      "sha512": "c04a58d996d95566bf65349a1f4505fe3fc4ba8d276ecd2b8bbef4e165a6fb5a9a36bf44385100d033cc6edee4c9a3c9f421b53e232a4a0726eefa853f0d2360",
+      "size": 548
+    },
+    {
+      "path": "radar_ghsa_p8mc_r577_q897.yaml",
+      "sha512": "acae1a9bff0a5634a33a451ed5335f1584fc9d88076487b625256a10fbcacf5e2b8ea9643d4f988cdfbb5cc4ade20ff14177373eaad7de4f7efecafe2f5c2ab9",
+      "size": 523
+    },
+    {
+      "path": "radar_ghsa_p9g8_wvh4_2jmx.yaml",
+      "sha512": "97f622acd9cd0ce4f689534120625dc0e78c0c6b79a89aa8f481c960935f5c3e260e29ef3ae074b10bfc58da4a48fd6262401dbf60aee9f7bf6450aea17a4a56",
+      "size": 543
+    },
+    {
+      "path": "radar_ghsa_ppqv_h89f_6q9p.yaml",
+      "sha512": "0c732cac57aa9c136a29e79248026084e7d309716196ede807784535b8541c8692fc458c878a602ee98808920adf064fd0b68ba67c27ff25fd39b55c4df59543",
+      "size": 546
+    },
+    {
+      "path": "radar_ghsa_pr5r_qq8m_ppjq.yaml",
+      "sha512": "d0270d57a370fe52d3a42d38ba9ab0524a95ae05b984ccd45d06e90e79871f4c84541fc5083bd415f96be819f562765bad318119174227887d3794945526a5e5",
+      "size": 567
+    },
+    {
+      "path": "radar_ghsa_qc22_rmgc_vg94.yaml",
+      "sha512": "079745598a610a50cba2ed91516854c7e1f657f9eedafa7f4a2013f6c20901ec0fcbc9f9ccb7bac100c555510924fa6f0db13f9dd7abf09022961df085461349",
+      "size": 540
+    },
+    {
+      "path": "radar_ghsa_qchr_fph4_5x9f.yaml",
+      "sha512": "aa0b7cc9602d83810c3639e0c510f670a5188babe8fb1ae63a3fb433cff6e0c60a8f7ec3ca1f5e67500270827dac07b3d62cd8135d4e583618cde460e582fed3",
+      "size": 618
+    },
+    {
+      "path": "radar_ghsa_qg3h_xpfc_449f.yaml",
+      "sha512": "6ea297b7c98eed113d8cd57c126cfb7f24073b0399bb5680223f18384ce5cc5bc4aa69e66ffb0b816880ac31a1d0db3cc386c4c493a16750a263206abfbe9c1b",
+      "size": 516
+    },
+    {
+      "path": "radar_ghsa_qw8j_4xj7_6f28.yaml",
+      "sha512": "6a57cfdaa8f2dec9bc875700f5080ef15094afc7b144e9afa8e72b1460875b7282205d4e160dd68b00b87b31a9b04ae8b9e09200500b1d5dfd1c24bad0c9bd05",
+      "size": 523
+    },
+    {
+      "path": "radar_ghsa_r2qv_x3rg_p49m_npm_e_memory_mcp_027930f0.yaml",
+      "sha512": "ac63a3e055a1d28283ad2902adfde5ff9d0052e08a4d5de87221f12b15b869c6080815c5c5ab31c8c545e253c6ec34f6f555c6b202adf7475c6d632e0197669b",
+      "size": 632
+    },
+    {
+      "path": "radar_ghsa_r2qv_x3rg_p49m_pypi_e_memory_mcp_eddfaeec.yaml",
+      "sha512": "e28a5219b082798335bbbe0bd7870dafda32f57878781c9231ba525072473e0368c5fc7d40bf15e9f0274fbfe90af81a192ca23f79809f33e247f337176e21e2",
+      "size": 630
+    },
+    {
+      "path": "radar_ghsa_r48v_r4vw_h9v8.yaml",
+      "sha512": "085cc2d0c0bfb32ee1dd55b19b35a8fd7d921b5b2ede3811a8bb1b1e8931e7a45353c3f19ae88d34dbebd81894bc43651cd1352ccfa06f479d1b2dd81517ae8a",
+      "size": 567
+    },
+    {
+      "path": "radar_ghsa_r7g8_78wq_m666.yaml",
+      "sha512": "b3582794b3ad4dd9b59b76c3693117f9eebde7884fe7db4fc22942c9a865fe04c70b71002edbd5c657fb629213b84b98f396db0365148a8ebd1831cbb1214673",
+      "size": 591
+    },
+    {
+      "path": "radar_ghsa_rfgr_cjwv_66j6.yaml",
+      "sha512": "7ee8410bb7be9df4acd3415b6de52749101108c15a54cabc201e97d61607f3ce38dba2fa8731430173fe33d4c054f9883d321d031caa9eb2dcad6f9e194132f2",
+      "size": 560
+    },
+    {
+      "path": "radar_ghsa_rgjp_p5j7_w36x.yaml",
+      "sha512": "e6991f6771666e0074cb669aec3fcbe699bd6e637c8b62456b9dff9dc4c66de1c9936aa5c3efa33a92dec4ca4eb1cf5c48376829393a3c1e93c32a18202bdbb0",
+      "size": 584
+    },
+    {
+      "path": "radar_ghsa_v267_gpq6_pvhv.yaml",
+      "sha512": "75649cb07d27dfe77019920b5fe319c4af8a68234d4252c917de07a183ab774522115c24e0ee709c19c0b3c09ee0740c7f6cff2b98f273278395049fe77a3f9d",
+      "size": 508
+    },
+    {
+      "path": "radar_ghsa_v775_f652_7rv6.yaml",
+      "sha512": "13b27223bf8393677ab6d464cf16ccc8296063ca4ebf5ed3a6d01ca00d0ba304699611a28d3dcdd7ec3f9660ef5edbc557691b5fca840528e1e30355e92626a9",
+      "size": 504
+    },
+    {
+      "path": "radar_ghsa_v8x5_rchq_jr47.yaml",
+      "sha512": "6ca5da5b8abc6fd4ca54f510795c4b240349de8d4f51a7b3ff4563dc6d6d75795490f80e3383a17426b3c1cfa606f55f3a193c061d8717ce5d6898faa10fba89",
+      "size": 509
+    },
+    {
+      "path": "radar_ghsa_vmv4_587g_282m.yaml",
+      "sha512": "8aa63cd9c3b58ab8b6b805a2f6a0f218ace75d3e9e2b92969c386e7c3172392e4051f70d210b1805ebe58c905d80bed580a5745e49dfb1dbb8957d3100a9e413",
+      "size": 570
+    },
+    {
+      "path": "radar_ghsa_vw2v_g4x7_xcqg.yaml",
+      "sha512": "fd97ce8f5d58c096a78249cf6cb6a2993d9c01e636eefcb9548cb50463f769080bf4e77d10f9ec85d1d2287dff56f7801edc3fcb34c12546d421b8e796a1c0c6",
+      "size": 556
+    },
+    {
+      "path": "radar_ghsa_vxf9_vwp6_2w43.yaml",
+      "sha512": "83e16370c8c43841c83a75355c113a618de11de70cb60e00094ed2c69bd2a200d5cdc91196a8852799947a6fd49ffb4fe415b83ea051f8847e832def3f7d2ed0",
+      "size": 536
+    },
+    {
+      "path": "radar_ghsa_w2xj_4v44_6rqr.yaml",
+      "sha512": "0376394941cdf21bffdcc67d988074234a0e78c3370a5d1d15d4811fbd64ef2ff55af7fdae77d03327548360b4c1ed2b10c6a235fb435be0c605533a3d5829ac",
+      "size": 564
+    },
+    {
+      "path": "radar_ghsa_x7xj_4j4f_88xr_go__lfs_git_lfs_3487d76d.yaml",
+      "sha512": "1cd1c8307e3de952c4d6cb5a97f1aca3d8b633666ef087bbb79100947c4fbe828824fb85291fc9868bff1e02d76bea339ce9ec25a08f8366604893e1e2b8d7ef",
+      "size": 579
+    },
+    {
+      "path": "radar_ghsa_x7xj_4j4f_88xr_go_s_git_lfs_v3_291fb590.yaml",
+      "sha512": "01dd45fa7c087aa1049846bd9f298eb2b3280ac1cdf333a972c91f7003d073d5fff6681270ca25071c4f9ed3400261ebd0d1a07710cbe8ef31c0f0ca490e6796",
+      "size": 583
+    },
+    {
+      "path": "radar_ghsa_x9cq_qqfm_8972.yaml",
+      "sha512": "44abecab7a87b698e8d7d23a5be12487f9092b6f2bd7c788d6e6d89354f5032c8d097b8d1a2307c258dbc61ab81cc829d22a1cfc3aba38b79345c3fa0f17ac33",
+      "size": 519
+    },
+    {
+      "path": "radar_ghsa_xj2x_f8qw_37mr.yaml",
+      "sha512": "914c25ee0430b60de530d5ada0032db3758ff5af3d8e502feea2e11a62d744bfabc21e0bb06a44a4565ff6b2dddd9a214f756649aa3a621787c10df0d9331532",
+      "size": 497
+    },
+    {
+      "path": "radar_ghsa_xwg7_7579_vg67.yaml",
+      "sha512": "71b8252a1abba95d1c2dac1a65dbab629382e46dc709e3e2f20460b2dc171786be7ba50ac68acc39d67c9261a8bf0525985ffb3e53da4c9ab393a7ebf5bb7ef8",
+      "size": 557
+    },
+    {
+      "path": "radar_ghsa_xx8h_gw9m_m95p.yaml",
+      "sha512": "f8529bcd777fb69f318079f319006b9c37ad6bbda1741d21b0fc2775fa1d235765ca0fe1a7018c295bf5eb12835d79add59aa8d88ec44a459ce66297b2a9f1f8",
+      "size": 613
+    },
+    {
+      "path": "sevenz_rust2_zip_slip.yaml",
+      "sha512": "d39423c34034b75aef09f9cd4594468942b80a9dcd9711165069078726ff77f8a05f9539a04ebe442b4ca93fc56e0a4bc85fc533b1712c6642c0af0db219a345",
+      "size": 503
+    }
+  ]
+}

@@ -235,6 +235,7 @@ func init() {
 	addGrouped("start", newAddCmd())
 	addGrouped("start", newDoctorCmd())
 	addGrouped("start", newExplainCmd())
+	addGrouped("policy", newRulesCmd())
 	addGrouped("start", &cobra.Command{
 		Use:   "version",
 		Short: "Print the version number of argus",

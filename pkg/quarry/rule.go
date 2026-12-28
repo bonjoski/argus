@@ -526,16 +526,50 @@ func ParseRule(data []byte) (*Rule, error) {
 
 // ParseRules parses one or multiple Quarry YAML rules from bytes (supports multi-document YAML).
 func ParseRules(data []byte) ([]*Rule, error) {
+	return parseRules(data, false)
+}
+
+// ParseRulesStrict parses one or multiple Quarry YAML rules using strict KnownFields(true)
+// decoding to reject unknown or misspelled keys in detached rule packs.
+func ParseRulesStrict(data []byte) ([]*Rule, error) {
+	return parseRules(data, true)
+}
+
+func parseRules(data []byte, strict bool) ([]*Rule, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var rules []*Rule
 
+	type strictRuleSchema struct {
+		Name           string         `yaml:"name"`
+		Version        yaml.Node      `yaml:"version"`
+		Description    string         `yaml:"description,omitempty"`
+		Severity       string         `yaml:"severity,omitempty"`
+		Window         string         `yaml:"window"`
+		SessionWindow  string         `yaml:"session_window,omitempty"`
+		Action         string         `yaml:"action"`
+		CausalSequence []SequenceStep `yaml:"causal_sequence"`
+	}
+
 	for {
-		var r Rule
-		err := decoder.Decode(&r)
+		var doc yaml.Node
+		err := decoder.Decode(&doc)
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
+			return nil, fmt.Errorf("failed to decode quarry rule: %w", err)
+		}
+		if doc.Kind == 0 || len(doc.Content) == 0 {
+			continue
+		}
+		if strict {
+			var probe strictRuleSchema
+			if err := decodeNodeStrict(&doc, &probe); err != nil {
+				return nil, fmt.Errorf("strict quarry rule validation failed: %w", err)
+			}
+		}
+		var r Rule
+		if err := doc.Decode(&r); err != nil {
 			return nil, fmt.Errorf("failed to decode quarry rule: %w", err)
 		}
 		if r.Name != "" {
@@ -547,6 +581,16 @@ func ParseRules(data []byte) ([]*Rule, error) {
 		return nil, fmt.Errorf("no valid quarry rules found in payload")
 	}
 	return rules, nil
+}
+
+func decodeNodeStrict(node *yaml.Node, out any) error {
+	raw, err := yaml.Marshal(node)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	return dec.Decode(out)
 }
 
 // LoadRuleFromFile reads and parses a Quarry rule from a file.

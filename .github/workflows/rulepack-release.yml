@@ -1,0 +1,131 @@
+name: Detached Rule-Pack Release
+
+on:
+  push:
+    tags:
+      - "rules-*"
+  workflow_dispatch:
+    inputs:
+      pack_version:
+        description: "Canonical rule pack version (YYYY.MM.DD.N)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rulepack:
+    name: Build, Sign, Verify & Publish Detached Quarry Rule Pack
+    runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    environment: rulepack-release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify Git Tag Signature (GitHub Cryptographic Verification)
+        if: startsWith(github.ref, 'refs/tags/rules-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG_SHA="$(gh api "repos/${REPO}/git/ref/tags/${TAG_NAME}" --jq '.object.sha')"
+          OBJ_TYPE="$(gh api "repos/${REPO}/git/ref/tags/${TAG_NAME}" --jq '.object.type')"
+          if [ "${OBJ_TYPE}" != "tag" ]; then
+            echo "ERROR: tag ${TAG_NAME} is lightweight, not a signed annotated tag (fail-closed)." >&2
+            exit 1
+          fi
+          VERIFIED="$(gh api "repos/${REPO}/git/tags/${TAG_SHA}" --jq '.verification.verified')"
+          REASON="$(gh api "repos/${REPO}/git/tags/${TAG_SHA}" --jq '.verification.reason')"
+          if [ "${VERIFIED}" != "true" ] || [ "${REASON}" != "valid" ]; then
+            echo "ERROR: tag ${TAG_NAME} (${TAG_SHA}) failed cryptographic verification (verified=${VERIFIED}, reason=${REASON})." >&2
+            exit 1
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+          cache: true
+
+      - name: Run Quarry & CLI Rule-Pack Tests
+        run: go test -race -count=1 ./pkg/quarry/... ./internal/cli/...
+
+      - name: Build, Sign & Verify Detached Rule-Pack Archive
+        env:
+          INPUT_PACK_VERSION: ${{ github.event.inputs.pack_version }}
+          REF_NAME: ${{ github.ref_name }}
+          ARGUS_RULEPACK_SIGNING_KEY: ${{ secrets.ARGUS_RULEPACK_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ARGUS_RULEPACK_SIGNING_KEY}" ]; then
+            echo "ERROR: ARGUS_RULEPACK_SIGNING_KEY secret is required (fail-closed)." >&2
+            exit 1
+          fi
+          if [ -n "${INPUT_PACK_VERSION}" ]; then
+            PACK_VERSION="${INPUT_PACK_VERSION}"
+          else
+            PACK_VERSION="${REF_NAME#rules-}"
+          fi
+          if [[ ! "${PACK_VERSION}" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.(0|[1-9][0-9]{0,3})$ ]]; then
+            echo "Invalid canonical pack version: ${PACK_VERSION}" >&2
+            exit 1
+          fi
+          DATE_PART="$(printf '%s' "${PACK_VERSION}" | cut -d. -f1-3 | tr '.' '-')"
+          if [ "$(date -u -d "${DATE_PART}" +%Y-%m-%d 2>/dev/null || true)" != "${DATE_PART}" ]; then
+            echo "Invalid calendar date in pack version: ${PACK_VERSION}" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          RAW_VER="$(tr -d '[:space:]' < VERSION)"
+          MIN_VER="${RAW_VER#v}"
+          OUT_TAR="dist/argus-rules-${PACK_VERSION}.tar.gz"
+          KEY_TMP="$(mktemp)"
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -f "${KEY_TMP}"; rm -rf "${VERIFY_DIR}"' EXIT
+          chmod 600 "${KEY_TMP}"
+          printf '%s\n' "${ARGUS_RULEPACK_SIGNING_KEY}" > "${KEY_TMP}"
+          go run ./cmd/argus rules pack \
+            --dir rules/quarry \
+            --pack-version "${PACK_VERSION}" \
+            --min-argus-version "${MIN_VER}" \
+            --out "${OUT_TAR}" \
+            --sign-key "${KEY_TMP}" \
+            --write-pubkey dist/rulepack.pub.pem
+          tar -xzf "${OUT_TAR}" -C "${VERIFY_DIR}"
+          go run ./cmd/argus rules verify --dir "${VERIFY_DIR}" --key dist/rulepack.pub.pem
+          cp "${VERIFY_DIR}/rulepack.manifest.json" "${VERIFY_DIR}/rulepack.manifest.json.sig" dist/
+          (cd dist && sha512sum "argus-rules-${PACK_VERSION}.tar.gz" rulepack.manifest.json rulepack.manifest.json.sig rulepack.pub.pem > SHA512SUMS)
+          echo "PACK_VERSION=${PACK_VERSION}" >> "${GITHUB_ENV}"
+          echo "OUT_TAR=${OUT_TAR}" >> "${GITHUB_ENV}"
+
+      - name: Attest Rule-Pack Provenance (SLSA v1.0)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/argus-rules-*.tar.gz
+            dist/rulepack.manifest.json
+            dist/rulepack.manifest.json.sig
+            dist/rulepack.pub.pem
+            dist/SHA512SUMS
+
+      - name: Publish GitHub Rule-Pack Release
+        if: startsWith(github.ref, 'refs/tags/rules-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ASSETS=("${OUT_TAR}" "dist/rulepack.manifest.json" "dist/rulepack.manifest.json.sig" "dist/rulepack.pub.pem" "dist/SHA512SUMS")
+          gh release create "${TAG_NAME}" "${ASSETS[@]}" \
+            --title "Argus Quarry Rule Pack ${PACK_VERSION}" \
+            --notes "ML-DSA-87-signed detached Project Quarry rule pack ${PACK_VERSION} (zero binary VERSION bump required)."

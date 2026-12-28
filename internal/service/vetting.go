@@ -75,8 +75,8 @@ func (s *VettingService) Vet(ctx context.Context, eco model.Ecosystem, pkgName, 
 func (s *VettingService) VetWithIntegrity(ctx context.Context, eco model.Ecosystem, pkgName, version, expectedIntegrity string) (*model.RiskReport, error) {
 	start := time.Now()
 
-	// 0. Stage -1: Offline Embedded Project Quarry SemVer Advisory Gate (<0.05ms, fail-closed)
-	quarryAlerts, quarryErr := quarry.EvaluateEmbeddedPackageAdvisoryForEcosystem(string(eco), pkgName, version, "")
+	// 0. Stage -1: Offline Project Quarry SemVer Advisory Gate (active verified detached pack or embedded baseline, <0.05ms, fail-closed)
+	quarryAlerts, quarryErr := quarry.EvaluateActivePackageAdvisoryForEcosystem(string(eco), pkgName, version, "")
 	if quarryErr != nil {
 		return nil, fmt.Errorf("embedded quarry ruleset evaluation failed (fail-closed): %w", quarryErr)
 	}

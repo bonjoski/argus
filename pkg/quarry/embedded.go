@@ -120,16 +120,7 @@ func EvaluateEmbeddedPackageAdvisory(pkgName, version, rawCmd string) ([]*Alert,
 	return EvaluateEmbeddedPackageAdvisoryForEcosystem("", pkgName, version, rawCmd)
 }
 
-// EvaluateEmbeddedPackageAdvisoryForEcosystem evaluates all single-step embedded supply-chain
-// Quarry advisory rules scoped to a canonicalized package ecosystem (e.g. "npm", "pypi", "cargo", "go").
-// When ecosystem is empty, ecosystem-scoped rules fail closed; when non-empty, rules belonging
-// to a different ecosystem are skipped to prevent cross-ecosystem namespace collisions.
-func EvaluateEmbeddedPackageAdvisoryForEcosystem(ecosystem, pkgName, version, rawCmd string) ([]*Alert, error) {
-	initEmbeddedCompiledRules()
-	if embeddedErr != nil {
-		return nil, embeddedErr
-	}
-
+func evaluateCompiledAdvisoryRules(compiled []*CompiledRule, ecosystem, pkgName, version, rawCmd string) []*Alert {
 	ev := &Event{
 		Layer:     LayerSupplyChain,
 		Action:    "package_install",
@@ -148,7 +139,7 @@ func EvaluateEmbeddedPackageAdvisoryForEcosystem(ecosystem, pkgName, version, ra
 	}
 
 	var alerts []*Alert
-	for _, cr := range embeddedRules {
+	for _, cr := range compiled {
 		// Only evaluate single-step package advisory rules (rules with a package matcher + vulnerable_versions or explicit supply-chain block)
 		if len(cr.Steps) != 1 {
 			continue
@@ -185,5 +176,17 @@ func EvaluateEmbeddedPackageAdvisoryForEcosystem(ecosystem, pkgName, version, ra
 			})
 		}
 	}
-	return alerts, nil
+	return alerts
+}
+
+// EvaluateEmbeddedPackageAdvisoryForEcosystem evaluates all single-step embedded supply-chain
+// Quarry advisory rules scoped to a canonicalized package ecosystem (e.g. "npm", "pypi", "cargo", "go").
+// When ecosystem is empty, ecosystem-scoped rules fail closed; when non-empty, rules belonging
+// to a different ecosystem are skipped to prevent cross-ecosystem namespace collisions.
+func EvaluateEmbeddedPackageAdvisoryForEcosystem(ecosystem, pkgName, version, rawCmd string) ([]*Alert, error) {
+	initEmbeddedCompiledRules()
+	if embeddedErr != nil {
+		return nil, embeddedErr
+	}
+	return evaluateCompiledAdvisoryRules(embeddedRules, ecosystem, pkgName, version, rawCmd), nil
 }

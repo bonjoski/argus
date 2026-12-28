@@ -22,6 +22,7 @@
 - `argus mirror start`: Starts an inline pre-flight registry mirror proxy.
 - `argus cache`: Inspects or clears local SQLite reputation cache (`~/.argus/cache.db`).
 - `argus policy manifest|validate`: Emits PPMS v1 manifest or validates `.argusrc.yaml`/stdin policy.
+- `argus rules status|verify|update|pack`: Inspects, verifies, atomically updates, or builds ML-DSA-87-signed detached Quarry rule packs (`rules-YYYY.MM.DD.N`) without bumping binary `VERSION`.
 - `argus quarantine` / `argus sanitize` / `argus sandbox` / `argus git-hook` / `argus test` / `argus version`: Quarantine, de-weaponization, sandbox isolation, git hooks, self-tests, and version provenance.
 
 ## Global Isolation & Output Flags

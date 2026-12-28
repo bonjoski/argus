@@ -524,17 +524,39 @@ func checkArgusQuarantineStore(fix bool, fixes *[]string) DoctorCheck {
 }
 
 func checkArgusQuarryRules() DoctorCheck {
-	rules, err := quarry.LoadEmbeddedRules()
-	if err != nil || len(rules) == 0 {
-		return DoctorCheck{ID: "quarry-rules", Status: "FAIL", Detail: fmt.Sprintf("Embedded Quarry rules unavailable: %v", err)}
+	quarry.SetCurrentArgusVersion(version.Version)
+	stateDir := ""
+	if d, err := procident.ResolveStateDir(); err == nil {
+		stateDir = d
 	}
-	digest := quarry.EmbeddedRulesDigest()
+	trustedKeys, keyErr := resolveTrustedRulePackKeys("")
+	rules, status, err := quarry.LoadVerifiedRules(stateDir, nil, "", trustedKeys)
+	if err != nil || len(rules) == 0 {
+		return DoctorCheck{ID: "quarry-rules", Status: "FAIL", Detail: fmt.Sprintf("Project Quarry rules unavailable: %v", err)}
+	}
+	digest := status.ManifestSHA512
 	if len(digest) > 12 {
 		digest = digest[:12]
+	}
+	if keyErr != nil {
+		return DoctorCheck{
+			ID:          "quarry-rules",
+			Status:      "WARN",
+			Detail:      fmt.Sprintf("%d embedded Quarry rules active (pack=%s, digest=%s); trusted key error: %v", len(rules), status.PackVersion, digest, keyErr),
+			Remediation: "argus rules status --key <pub.pem>",
+		}
+	}
+	if status.FallbackReason != "" {
+		return DoctorCheck{
+			ID:          "quarry-rules",
+			Status:      "WARN",
+			Detail:      fmt.Sprintf("%d %s Quarry rules active (pack=%s, digest=%s); detached fallback: %s", len(rules), status.Source, status.PackVersion, digest, status.FallbackReason),
+			Remediation: "argus rules verify --key <pub.pem>",
+		}
 	}
 	return DoctorCheck{
 		ID:     "quarry-rules",
 		Status: "PASS",
-		Detail: fmt.Sprintf("%d embedded Project Quarry rules loaded (digest=%s)", len(rules), digest),
+		Detail: fmt.Sprintf("%d %s Project Quarry rules loaded (pack=%s, digest=%s)", len(rules), status.Source, status.PackVersion, digest),
 	}
 }
