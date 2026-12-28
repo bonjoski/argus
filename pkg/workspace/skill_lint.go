@@ -63,7 +63,7 @@ var (
 			`|ico;base64,(?-i:AAABAA)` +
 			`)[A-Za-z0-9+/=]*`,
 	)
-	skillHexHashRe         = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+	skillHexHashRe = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 
 	skillLifecycleHooks = map[string]bool{
 		"preinstall":     true,

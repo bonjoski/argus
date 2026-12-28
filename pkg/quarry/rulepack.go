@@ -69,8 +69,8 @@ var (
 	semverSimpleRe     = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$`)
 
 	allowedRulePackHosts = map[string]bool{
-		"github.com":                          true,
-		"objects.githubusercontent.com":       true,
+		"github.com":                           true,
+		"objects.githubusercontent.com":        true,
 		"release-assets.githubusercontent.com": true,
 	}
 
