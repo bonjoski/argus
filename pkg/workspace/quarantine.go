@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func isQuarantinableRule(ruleID string) bool {
@@ -19,11 +20,28 @@ func isQuarantinableRule(ruleID string) bool {
 		"POLIN_CURSOR_HOOKS",
 		"POLIN_UNTRUSTED_MCP_CMD",
 		"POLIN_VSCODE_PARSE_ERROR",
-		"POLIN_POLYGLOT_ASSET":
+		"POLIN_POLYGLOT_ASSET",
+		"SKILL_INSTALL_EXEC",
+		"SKILL_ENCODED_PAYLOAD",
+		"SKILL_COMMIT_FLIP",
+		"SKILL_PARSE_ERROR":
 		return true
 	default:
 		return false
 	}
+}
+
+func sanitizeQuarantineRelPath(rel string) string {
+	var b strings.Builder
+	b.Grow(len(rel))
+	for _, r := range rel {
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+			b.WriteByte('_')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // quarantineFindings atomically moves flagged workspace files into .argus-quarantine/<ts>-<nonce>/
@@ -39,7 +57,11 @@ func quarantineFindings(root *os.Root, findings []Finding, maxCopyBytes int64) (
 		if !isQuarantinableRule(f.RuleID) {
 			continue
 		}
-		rel := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(f.RelPath), "./"))
+		rawRel := f.rawRelPath
+		if rawRel == "" {
+			rawRel = f.RelPath
+		}
+		rel := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(rawRel), "./"))
 		if rel == "" || rel == "." || !fs.ValidPath(rel) || strings.HasPrefix(rel, ".argus-quarantine/") {
 			continue
 		}
@@ -70,13 +92,20 @@ func quarantineFindings(root *os.Root, findings []Finding, maxCopyBytes int64) (
 	for _, rel := range targets {
 		fi, err := root.Lstat(rel)
 		if err != nil {
-			continue
+			if os.IsNotExist(err) {
+				continue
+			}
+			return moved, fmt.Errorf("lstat %s for quarantine: %w", sanitizeQuarantineRelPath(rel), err)
 		}
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 			continue
 		}
 
-		dst := runDir + "/" + rel
+		safeDstRel := sanitizeQuarantineRelPath(rel)
+		if safeDstRel == "" || safeDstRel == "." || !fs.ValidPath(safeDstRel) {
+			return moved, fmt.Errorf("invalid sanitized quarantine destination for %q", safeDstRel)
+		}
+		dst := runDir + "/" + safeDstRel
 		dstParent := filepath.ToSlash(filepath.Dir(dst))
 		if err := ensureRootDir(root, dstParent, 0700); err != nil {
 			return moved, fmt.Errorf("create quarantine subdir %s: %w", dstParent, err)

@@ -84,6 +84,11 @@ type sarifLocation struct {
 
 type sarifPhysicalLocation struct {
 	ArtifactLocation sarifArtifactLocation `json:"artifactLocation"`
+	Region           *sarifRegion          `json:"region,omitempty"`
+}
+
+type sarifRegion struct {
+	StartLine int `json:"startLine"`
 }
 
 type sarifArtifactLocation struct {
@@ -337,13 +342,17 @@ func (r WorkspaceSARIFReporter) Render(w io.Writer, report *workspace.VetReport)
 			Properties: props,
 		}
 		if cleanURI := sanitizeSARIFURI(f.RelPath); cleanURI != "" {
+			phys := sarifPhysicalLocation{
+				ArtifactLocation: sarifArtifactLocation{
+					URI: cleanURI,
+				},
+			}
+			if f.Line > 0 {
+				phys.Region = &sarifRegion{StartLine: f.Line}
+			}
 			res.Locations = []sarifLocation{
 				{
-					PhysicalLocation: sarifPhysicalLocation{
-						ArtifactLocation: sarifArtifactLocation{
-							URI: cleanURI,
-						},
-					},
+					PhysicalLocation: phys,
 				},
 			}
 		}

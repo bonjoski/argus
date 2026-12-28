@@ -26,8 +26,10 @@ type Finding struct {
 	RuleID     string   `json:"rule_id"`
 	Severity   Severity `json:"severity"`
 	RelPath    string   `json:"rel_path"`
+	Line       int      `json:"line,omitempty"`
 	Summary    string   `json:"summary"`
 	FixForward string   `json:"fix_forward"`
+	rawRelPath string   // unexported exact workspace-relative path for quarantine I/O
 }
 
 // VetOptions configures workspace poisoning inspection.
@@ -97,7 +99,8 @@ func sanitizeText(s string) string {
 func isSensitivePath(rel string) bool {
 	norm := strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./"))
 	if strings.HasPrefix(norm, ".vscode/") || strings.HasPrefix(norm, ".cursor/") ||
-		norm == ".mcp.json" || strings.HasSuffix(norm, "/.mcp.json") {
+		norm == ".mcp.json" || strings.HasSuffix(norm, "/.mcp.json") ||
+		isSkillFilePath(norm) {
 		return true
 	}
 	for _, ext := range watchedAssetExtensions {

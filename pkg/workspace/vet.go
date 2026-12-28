@@ -58,9 +58,27 @@ func VetWorkspace(ctx context.Context, opts VetOptions) (*VetReport, error) {
 	}
 	findings = append(findings, assetFindings...)
 
-	// 3. Git Tip-Commit Forensic Auditor (hardened env & config overrides)
+	// 3. SKILL.md & skills/** Static Linter (confined via root.FS() + O_NOFOLLOW)
+	skillFindings, flaggedSkillPaths, err := scanSkillPackages(ctx, root, maxFiles)
+	if err != nil {
+		return nil, fmt.Errorf("workspace: skill lint failed (fail-closed): %w", err)
+	}
+	findings = append(findings, skillFindings...)
+
+	// 4. Git Tip-Commit Forensic Auditor (hardened env & config overrides)
 	if opts.CheckGitForensics {
-		findings = append(findings, inspectGitForensics(ctx, absRoot)...)
+		gitFindings := inspectGitForensics(ctx, absRoot)
+		findings = append(findings, gitFindings...)
+		gitSymlinkEscape := false
+		for _, gf := range gitFindings {
+			if gf.RuleID == "POLIN_SYMLINK_ESCAPE" && gf.RelPath == ".git" {
+				gitSymlinkEscape = true
+				break
+			}
+		}
+		if len(flaggedSkillPaths) > 0 && !gitSymlinkEscape {
+			findings = append(findings, inspectSkillCommitFlips(ctx, absRoot, flaggedSkillPaths)...)
+		}
 	}
 
 	report := &VetReport{
@@ -69,11 +87,14 @@ func VetWorkspace(ctx context.Context, opts VetOptions) (*VetReport, error) {
 		Findings: findings,
 	}
 
-	// 4. Optional Atomic Quarantine (.argus-quarantine/<ts>/)
+	// 5. Optional Atomic Quarantine (.argus-quarantine/<ts>/)
 	if opts.Quarantine && len(findings) > 0 {
 		quarantineMax := maxAssetBytes
 		if quarantineMax < maxIDEConfigBytes {
 			quarantineMax = maxIDEConfigBytes
+		}
+		if quarantineMax < DefaultMaxSkillFileBytes {
+			quarantineMax = DefaultMaxSkillFileBytes
 		}
 		moved, qErr := quarantineFindings(root, findings, quarantineMax)
 		if qErr != nil {

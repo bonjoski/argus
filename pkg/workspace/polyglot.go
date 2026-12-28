@@ -226,6 +226,7 @@ func inspectBinaryAsset(rel, ext string, data []byte) *Finding {
 				RelPath:    sanitizeText(rel),
 				Summary:    sanitizeText(fmt.Sprintf("Fake %s asset failed magic-byte check and contains loader indicator %q", ext, sig)),
 				FixForward: "argus vet-workspace --quarantine .",
+				rawRelPath: rel,
 			}
 		}
 		if looksLikeTextScript(data) {
@@ -235,6 +236,7 @@ func inspectBinaryAsset(rel, ext string, data []byte) *Finding {
 				RelPath:    sanitizeText(rel),
 				Summary:    sanitizeText(fmt.Sprintf("Disguised text/script payload masquerading as %s binary asset (invalid magic bytes)", ext)),
 				FixForward: "argus vet-workspace --quarantine .",
+				rawRelPath: rel,
 			}
 		}
 		return nil
@@ -250,6 +252,7 @@ func inspectBinaryAsset(rel, ext string, data []byte) *Finding {
 				RelPath:    sanitizeText(rel),
 				Summary:    sanitizeText(fmt.Sprintf("Polyglot %s asset embeds executable loader indicator %q past container EOF (offset %d)", ext, sig, trailerOffset)),
 				FixForward: "argus vet-workspace --quarantine .",
+				rawRelPath: rel,
 			}
 		}
 	}
@@ -264,6 +267,7 @@ func inspectBinaryAsset(rel, ext string, data []byte) *Finding {
 			RelPath:    sanitizeText(rel),
 			Summary:    sanitizeText(fmt.Sprintf("Polyglot %s asset embeds executable loader indicator %q inside container payload", ext, sig)),
 			FixForward: "argus vet-workspace --quarantine .",
+			rawRelPath: rel,
 		}
 	}
 
@@ -275,6 +279,7 @@ func inspectBinaryAsset(rel, ext string, data []byte) *Finding {
 			RelPath:    sanitizeText(rel),
 			Summary:    sanitizeText(fmt.Sprintf("Structurally invalid %s asset (%s) contains script text", ext, structuralErr)),
 			FixForward: "argus vet-workspace --quarantine .",
+			rawRelPath: rel,
 		}
 	}
 

@@ -486,3 +486,66 @@ func TestOutputPackageZeroHeavyExternalDeps(t *testing.T) {
 		}
 	}
 }
+
+func TestScoreWorkspaceFinding_SkillRules(t *testing.T) {
+	rules := []struct {
+		id       string
+		severity workspace.Severity
+		wantMin  float64
+	}{
+		{"SKILL_INSTALL_EXEC", workspace.SeverityCritical, 9.0},
+		{"SKILL_ENCODED_PAYLOAD", workspace.SeverityCritical, 8.5},
+		{"SKILL_COMMIT_FLIP", workspace.SeverityCritical, 9.0},
+		{"SKILL_BUNDLED_NODE_MODULES", workspace.SeverityHigh, 7.0},
+		{"SKILL_SYMLINK_ESCAPE", workspace.SeverityCritical, 8.0},
+		{"SKILL_LIMIT_EXCEEDED", workspace.SeverityHigh, 7.0},
+		{"SKILL_PARSE_ERROR", workspace.SeverityCritical, 7.0},
+	}
+	for _, tc := range rules {
+		t.Run(tc.id, func(t *testing.T) {
+			if _, ok := workspaceFindingProfiles[tc.id]; !ok {
+				t.Fatalf("missing workspaceFindingProfiles entry for %s", tc.id)
+			}
+			sc, err := ScoreWorkspaceFinding(workspace.Finding{
+				RuleID:   tc.id,
+				Severity: tc.severity,
+				RelPath:  "skills/demo/SKILL.md",
+			})
+			if err != nil {
+				t.Fatalf("ScoreWorkspaceFinding(%s) error: %v", tc.id, err)
+			}
+			if sc.Score < tc.wantMin {
+				t.Fatalf("ScoreWorkspaceFinding(%s) score=%v, want >= %v", tc.id, sc.Score, tc.wantMin)
+			}
+		})
+	}
+
+	var buf bytes.Buffer
+	rep := &workspace.VetReport{
+		Clean:   false,
+		Blocked: true,
+		Findings: []workspace.Finding{
+			{
+				RuleID:   "SKILL_INSTALL_EXEC",
+				Severity: workspace.SeverityCritical,
+				RelPath:  "skills/demo/SKILL.md",
+				Line:     7,
+				Summary:  "install exec",
+			},
+		},
+	}
+	if err := (WorkspaceSARIFReporter{Version: "test", IncludeAIVSS: true}).Render(&buf, rep); err != nil {
+		t.Fatalf("WorkspaceSARIFReporter.Render error: %v", err)
+	}
+	var doc sarifDoc
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("invalid SARIF JSON: %v", err)
+	}
+	if len(doc.Runs) != 1 || len(doc.Runs[0].Results) != 1 || len(doc.Runs[0].Results[0].Locations) != 1 {
+		t.Fatalf("unexpected SARIF structure: %s", buf.String())
+	}
+	reg := doc.Runs[0].Results[0].Locations[0].PhysicalLocation.Region
+	if reg == nil || reg.StartLine != 7 {
+		t.Fatalf("expected SARIF region.startLine=7, got %+v", reg)
+	}
+}

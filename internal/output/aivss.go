@@ -907,6 +907,13 @@ var (
 		"POLIN_GIT_TIMESTAMP_SKEW":     {CVSSVector: cvssASI09, CVSSScore: 5.7, LC: LCUnknown, CP: CPCrossSession, AP: APUnknown, RH: RHProxy, ES: ESUnknown},
 		"POLIN_GIT_SIG_DROP":           {CVSSVector: cvssASI09, CVSSScore: 5.7, LC: LCUnknown, CP: CPCrossSession, AP: APUnknown, RH: RHProxy, ES: ESUnknown},
 		"POLIN_GIT_FORCE_PUSH_TIP":     {CVSSVector: cvssASI09, CVSSScore: 5.7, LC: LCUnknown, CP: CPCrossSession, AP: APUnknown, RH: RHProxy, ES: ESUnknown},
+		"SKILL_INSTALL_EXEC":           {CVSSVector: cvssASI10, CVSSScore: 9.4, LC: LCDirect, CP: CPCrossSession, AP: APLateral, RH: RHNone, ES: ESWide},
+		"SKILL_ENCODED_PAYLOAD":        {CVSSVector: cvssASI05, CVSSScore: 8.9, LC: LCIndirect, CP: CPCrossSession, AP: APLateral, RH: RHNone, ES: ESUnknown},
+		"SKILL_COMMIT_FLIP":            {CVSSVector: cvssASI10, CVSSScore: 9.4, LC: LCDirect, CP: CPCrossSession, AP: APLateral, RH: RHNone, ES: ESWide},
+		"SKILL_BUNDLED_NODE_MODULES":   {CVSSVector: cvssASI06, CVSSScore: 7.8, LC: LCUnknown, CP: CPCrossSession, AP: APUnknown, RH: RHNone, ES: ESUnknown},
+		"SKILL_SYMLINK_ESCAPE":         {CVSSVector: cvssASI02, CVSSScore: 8.3, LC: LCNone, CP: CPNone, AP: APLateral, RH: RHNone, ES: ESUnknown},
+		"SKILL_LIMIT_EXCEEDED":         {CVSSVector: cvssASI06, CVSSScore: 7.8, LC: LCUnknown, CP: CPUnknown, AP: APUnknown, RH: RHNone, ES: ESUnknown},
+		"SKILL_PARSE_ERROR":            {CVSSVector: cvssASI06, CVSSScore: 7.8, LC: LCUnknown, CP: CPUnknown, AP: APUnknown, RH: RHNone, ES: ESUnknown},
 	}
 
 	cleanBaselineVector = AIVSSVector{

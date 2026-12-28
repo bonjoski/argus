@@ -31,7 +31,9 @@ func newVetWorkspaceCmd() *cobra.Command {
 		Long: `Inspects a local repository workspace before opening it in VS Code, Cursor,
 or Antigravity. Detects .vscode/tasks.json folderOpen auto-run tasks, workspace
 settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.woff2,
-.png, etc.), and backdated/unsigned/force-pushed tip commits.`,
+.png, etc.), malicious SKILL.md / skills/** packages (install-time shell hooks,
+bundled node_modules/, encoded/eval payloads, clean-to-malicious commit flips), and
+backdated/unsigned/force-pushed tip commits.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateOutputFormatFlags(); err != nil {
@@ -127,7 +129,11 @@ settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.wo
 			}
 
 			first := rep.Findings[0]
-			summary := fmt.Sprintf("Blocked poisoned workspace (%d finding(s)): %s (%s)", len(rep.Findings), first.Summary, first.RelPath)
+			firstLoc := first.RelPath
+			if first.Line > 0 {
+				firstLoc = fmt.Sprintf("%s:%d", first.RelPath, first.Line)
+			}
+			summary := fmt.Sprintf("Blocked poisoned workspace (%d finding(s)): %s (%s)", len(rep.Findings), first.Summary, firstLoc)
 			var deepLines []string
 			if aivssOutput {
 				enriched, eErr := output.EnrichWorkspaceReport(rep)
@@ -139,7 +145,11 @@ settings hijacks, untrusted .mcp.json commands, fake/polyglot binary assets (.wo
 				}
 			}
 			for _, f := range rep.Findings {
-				line := fmt.Sprintf("[%s] %s (%s): %s", f.Severity, f.RuleID, f.RelPath, f.Summary)
+				loc := f.RelPath
+				if f.Line > 0 {
+					loc = fmt.Sprintf("%s:%d", f.RelPath, f.Line)
+				}
+				line := fmt.Sprintf("[%s] %s (%s): %s", f.Severity, f.RuleID, loc, f.Summary)
 				if aivssOutput {
 					sc, sErr := output.ScoreWorkspaceFinding(f)
 					if sErr != nil {
