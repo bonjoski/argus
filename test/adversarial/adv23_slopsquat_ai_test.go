@@ -126,11 +126,17 @@ func TestADV23_HopTaxLatencySLA(t *testing.T) {
 	elapsed := time.Since(start)
 	avgDuration := elapsed / time.Duration(iterations)
 
-	t.Logf("Evaluated %d packages in %v (Average: %v per package)", iterations, elapsed, avgDuration)
+	sla := 500 * time.Microsecond
+	if raceDetectorEnabled {
+		// ThreadSanitizer adds substantial CPU overhead (and shared CI runners add jitter),
+		// so keep the strict 500µs Hop Tax SLA on non-race builds and relax only under -race.
+		sla = 5 * time.Millisecond
+	}
 
-	// Hard threshold: 500µs (0.5ms) SLA
-	if avgDuration > 500*time.Microsecond {
-		t.Fatalf("Hop Tax violation: average evaluation time %v exceeds 500µs SLA", avgDuration)
+	t.Logf("Evaluated %d packages in %v (Average: %v per package, SLA: %v, race=%v)", iterations, elapsed, avgDuration, sla, raceDetectorEnabled)
+
+	if avgDuration > sla {
+		t.Fatalf("Hop Tax violation: average evaluation time %v exceeds %v SLA (race=%v)", avgDuration, sla, raceDetectorEnabled)
 	}
 }
 
