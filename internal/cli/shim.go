@@ -17,12 +17,14 @@ import (
 	"bonjoski/argus/internal/daemon"
 	"bonjoski/argus/internal/heuristics"
 	"bonjoski/argus/internal/model"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/sandbox"
 	"bonjoski/argus/internal/service"
 	"bonjoski/argus/internal/shim"
 	"bonjoski/argus/internal/singleflight"
 	"bonjoski/argus/internal/vcs"
+	"bonjoski/argus/pkg/ux"
 )
 
 var (
@@ -149,6 +151,12 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 	tool := args[0]
 	toolArgs := args[1:]
 
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: BONJOSKI_POLICY_ARGUS invalid: %s\n", ux.SanitizeSingleLine(envErr.Error()))
+		os.Exit(10)
+	}
+
 	shimDir, err := getTargetShimDir()
 	if err != nil {
 		shimDir = ""
@@ -167,13 +175,6 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
-	if isInstall || manifestTriggered {
-		if regErr := shim.ValidateRegistryOverrides(tool, toolArgs, os.Environ()); regErr != nil {
-			fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: %v\n", regErr)
-			os.Exit(1)
-		}
-	}
-
 	if manifestTriggered {
 		if eco == "" {
 			eco = manifestEco
@@ -187,6 +188,18 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 		}
 		targets = append(filtered, manifestTargets...)
 		isInstall = true
+	}
+
+	if epvpActive && (isInstall || manifestTriggered) {
+		if pErr := enforceEPVPTarget(epvpPol, eco, tool, toolArgs, os.Environ()); pErr != nil {
+			fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
+			os.Exit(20)
+		}
+	} else if isInstall || manifestTriggered {
+		if regErr := shim.ValidateRegistryOverrides(tool, toolArgs, os.Environ()); regErr != nil {
+			fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: %v\n", regErr)
+			os.Exit(1)
+		}
 	}
 
 	if isInstall && len(targets) > 0 {
@@ -259,7 +272,19 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 				os.Exit(1)
 			}
 
-			if report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical {
+			epvpBreached := false
+			if epvpActive {
+				if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil {
+					fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
+					os.Exit(20)
+				} else if breached {
+					epvpBreached = true
+				}
+			}
+
+			strictShim := epvpActive && epvpPol.StrictSlopsquatting
+			strictBlock := strictShim && (report.TotalScore >= 30 || report.RiskLevel == model.RiskLevelMedium || report.RiskLevel == model.RiskLevelHigh || reportHasVeto(report))
+			if epvpBreached || strictBlock || report.Blocked || report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical {
 				fmt.Fprintln(os.Stderr)
 				fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Blocked installation of untrusted dependency!\n")
 				fmt.Fprintf(os.Stderr, "   Package:    %s:%s@%s\n", report.Ecosystem, report.Package, report.ResolvedVersion)
@@ -270,6 +295,9 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 					}
 				}
 				fmt.Fprintf(os.Stderr, "   Action:     Execution halted before package manager was invoked.\n\n")
+				if epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
+					os.Exit(20)
+				}
 				os.Exit(1)
 			}
 		}

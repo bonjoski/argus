@@ -13,6 +13,7 @@ import (
 
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/policy"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/internal/version"
 	"bonjoski/argus/pkg/ux"
@@ -58,10 +59,17 @@ func validateThreshold(val int) error {
 // classifyBatchReport assigns a report to blocked, clean, or warning with strict
 // threshold precedence so --threshold < 30 is never bypassed by the < 30 clean bucket.
 func classifyBatchReport(rep *model.RiskReport, effThreshold int) (blocked, clean bool) {
+	return classifyBatchReportWithStrict(rep, effThreshold, false)
+}
+
+func classifyBatchReportWithStrict(rep *model.RiskReport, effThreshold int, strict bool) (blocked, clean bool) {
 	if rep == nil {
 		return true, false
 	}
-	if rep.TotalScore >= effThreshold || rep.RiskLevel == model.RiskLevelCritical || rep.Provenance.IsSecurityTombstone {
+	if rep.Blocked || rep.TotalScore >= effThreshold || rep.RiskLevel == model.RiskLevelCritical || rep.Provenance.IsSecurityTombstone {
+		return true, false
+	}
+	if strict && (rep.TotalScore >= 30 || rep.RiskLevel == model.RiskLevelMedium || rep.RiskLevel == model.RiskLevelHigh || reportHasVeto(rep)) {
 		return true, false
 	}
 	if rep.TotalScore < 30 {
@@ -307,11 +315,18 @@ func Execute() {
 }
 
 func executeArgs(args []string, stdout, stderr io.Writer) int {
+	if preCode := startupPolicyPreflight(args, stderr); preCode != 0 {
+		return preCode
+	}
+
 	rootCmd.SetArgs(args)
 	rootCmd.SetOut(stdout)
 	rootCmd.SetErr(stderr)
 
-	wantJSON := jsonOutput || strings.EqualFold(strings.TrimSpace(os.Getenv("ARGUS_FORMAT")), "json") || hasFlagToken(args, "--json")
+	wantJSON := jsonOutput || strings.EqualFold(strings.TrimSpace(os.Getenv("ARGUS_FORMAT")), "json")
+	if flagVal, set := lastBoolFlag(args, "--json"); set {
+		wantJSON = flagVal
+	}
 	wantWhy := whyOutput || hasFlagToken(args, "--why")
 
 	if err := rootCmd.Execute(); err != nil {
@@ -358,12 +373,144 @@ func executeArgs(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func hasFlagToken(args []string, flagName string) bool {
+func isPolicyExemptCommand(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	valueTakingFlags := map[string]bool{
+		"--config": true, "--state-dir": true, "--threshold": true, "-t": true,
+		"--ecosystem": true, "-e": true, "--lockfile": true, "--reason": true,
+		"--dir": true, "--upstream-npm": true, "--upstream-pypi": true,
+		"--pid-file": true, "--log-file": true, "--cache-dir": true,
+		"--port": true,
+	}
+	var positionals []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			if eq := strings.IndexByte(a, '='); eq != -1 {
+				continue
+			}
+			if a == "-h" || a == "--help" {
+				// Respect --help on argus commands themselves unless already past an explicit positional command target.
+				if len(positionals) <= 1 || positionals[0] != "shim" {
+					return true
+				}
+				return false
+			}
+			if valueTakingFlags[a] {
+				i++
+				continue
+			}
+			continue
+		}
+		positionals = append(positionals, a)
+		if len(positionals) == 1 && (a == "help" || a == "version" || a == "doctor") {
+			return true
+		}
+		if len(positionals) == 2 && positionals[0] == "policy" {
+			return a == "manifest" || a == "validate" || a == "help"
+		}
+		if len(positionals) >= 2 && positionals[0] != "policy" {
+			// Stop before child package/tool arguments (e.g., `argus vet npm --help` or `shim exec`).
+			break
+		}
+	}
+	if len(positionals) > 0 {
+		switch positionals[0] {
+		case "help", "version", "doctor":
+			return true
+		case "policy":
+			if len(positionals) > 1 {
+				sub := positionals[1]
+				return sub == "manifest" || sub == "validate" || sub == "help"
+			}
+		}
+	}
+	return false
+}
+
+func wantsStartupJSON(args []string, stderr io.Writer) bool {
+	if jsonFlag, set := lastBoolFlag(args, "--json"); set {
+		return jsonFlag
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ARGUS_FORMAT")), "json") {
+		return true
+	}
+	if f, ok := stderr.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func lastBoolFlag(args []string, flagName string) (val bool, set bool) {
 	for _, a := range args {
 		if a == "--" {
 			break
 		}
-		if a == flagName || strings.HasPrefix(a, flagName+"=") {
+		if a == flagName {
+			val, set = true, true
+		} else if strings.HasPrefix(a, flagName+"=") {
+			raw := strings.ToLower(strings.TrimPrefix(a, flagName+"="))
+			switch raw {
+			case "true", "1":
+				val, set = true, true
+			case "false", "0":
+				val, set = false, true
+			}
+		}
+	}
+	return val, set
+}
+
+func startupPolicyPreflight(args []string, stderr io.Writer) int {
+	if isPolicyExemptCommand(args) {
+		return 0
+	}
+	if _, _, pErr := epvp.LoadFromEnv(); pErr != nil {
+		ffe := epvpPolicyFixForward(pErr, "ARGUS_POLICY_INVALID", 10)
+		_ = ffe.Render(stderr, wantsStartupJSON(args, stderr), hasFlagToken(args, "--why"))
+		return 10
+	}
+	return 0
+}
+
+func epvpPolicyFixForward(pErr error, code string, exitCode int) *ux.FixForwardError {
+	field := "$"
+	var pe *epvp.PolicyError
+	if errors.As(pErr, &pe) && pe.Field != "" {
+		field = pe.Field
+	}
+	return &ux.FixForwardError{
+		Tool:           "argus",
+		Code:           code,
+		EnvVar:         epvp.PolicyEnvVar,
+		Field:          field,
+		Summary:        ux.SanitizeSingleLine(pErr.Error()),
+		RemediationCmd: "argus policy validate --stdin",
+		WhyOneLiner:    "BONJOSKI_POLICY_ARGUS enforces fail-closed supply-chain, registry, and package-manager boundaries.",
+		ExitCode:       exitCode,
+	}
+}
+
+func hasFlagToken(args []string, flagName string) bool {
+	wantExact := strings.Contains(flagName, "=")
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if wantExact {
+			if a == flagName {
+				return true
+			}
+			continue
+		}
+		if a == flagName || a == flagName+"=true" || a == flagName+"=1" {
 			return true
 		}
 	}

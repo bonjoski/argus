@@ -26,6 +26,7 @@ import (
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/output"
 	"bonjoski/argus/internal/policy"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/sanitizer"
 	"bonjoski/argus/internal/service"
@@ -117,6 +118,16 @@ func shouldIncludeInBatchSARIF(rep *model.RiskReport, effThreshold int) bool {
 }
 
 func runVet(cmd *cobra.Command, args []string) error {
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, "", vetEcosystem, args, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
+	}
+
 	if err := validateThreshold(threshold); err != nil {
 		return err
 	}
@@ -155,6 +166,11 @@ func runVet(cmd *cobra.Command, args []string) error {
 	if specParseErr != nil {
 		return specParseErr
 	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, eco, vetEcosystem, nil, nil); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
+	}
 
 	pkgName, version, specErr := shim.ParseAndValidatePackageSpec(eco, rawSpec)
 	if specErr != nil {
@@ -183,6 +199,9 @@ func runVet(cmd *cobra.Command, args []string) error {
 	}
 	effThreshold := threshold
 	effStrict := strictMode
+	if epvpActive && epvpPol.StrictSlopsquatting {
+		effStrict = true
+	}
 	if entPolicy != nil {
 		if entPolicy.Threshold > 0 && !cmd.Flags().Changed("threshold") {
 			effThreshold = entPolicy.Threshold
@@ -252,16 +271,28 @@ func runVet(cmd *cobra.Command, args []string) error {
 				}
 			}
 		}
-		if allowed, reason := entPolicy.MatchAllowlist(pkgName, report.Provenance.AuthorName); allowed {
-			report.TotalScore = 0
-			report.RiskLevel = model.RiskLevelLow
-			report.Offsets = append(report.Offsets, model.MitigatingOffsetFinding{
-				OffsetID:    "MO-POLICY",
-				Name:        "Enterprise Allowlist Exemption",
-				Credits:     100,
-				Description: reason,
-				Triggered:   true,
-			})
+		if !epvpActive {
+			if allowed, reason := entPolicy.MatchAllowlist(pkgName, report.Provenance.AuthorName); allowed {
+				report.TotalScore = 0
+				report.RiskLevel = model.RiskLevelLow
+				report.Offsets = append(report.Offsets, model.MitigatingOffsetFinding{
+					OffsetID:    "MO-POLICY",
+					Name:        "Enterprise Allowlist Exemption",
+					Credits:     100,
+					Description: reason,
+					Triggered:   true,
+				})
+			}
+		}
+	}
+
+	// Post-resolution EPVP registry, age, and reputation enforcement (non-overridable).
+	epvpBreached := false
+	if epvpActive {
+		if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		} else if breached {
+			epvpBreached = true
 		}
 	}
 
@@ -274,7 +305,7 @@ func runVet(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	hardBlocked := report.TotalScore >= 80 || report.RiskLevel == model.RiskLevelCritical || report.Provenance.IsSecurityTombstone || report.TotalScore >= effThreshold
+	hardBlocked := epvpBreached || report.Blocked || report.TotalScore >= 80 || report.RiskLevel == model.RiskLevelCritical || report.Provenance.IsSecurityTombstone || report.TotalScore >= effThreshold
 	strictOnlyBlocked := !hardBlocked && effStrict && (report.RiskLevel == model.RiskLevelHigh || report.RiskLevel == model.RiskLevelMedium || report.TotalScore >= 30 || hasVetoFinding)
 	isBlocked := hardBlocked || strictOnlyBlocked
 
@@ -319,12 +350,33 @@ func runVet(cmd *cobra.Command, args []string) error {
 		_ = ffe.Render(os.Stderr, false, whyOutput)
 	}
 
-	// Action on --quarantine and --sanitize flags if tarball URL is known
+	// Action on --quarantine and --sanitize flags if tarball URL is known and permitted
 	if (vetQuarantine || vetSanitize) && report.Provenance.TarballURL != "" {
+		if epvpActive {
+			if tErr := epvpPol.CheckRegistryURL(report.Provenance.TarballURL); tErr != nil {
+				return epvpPolicyFixForward(tErr, "ARGUS_POLICY_BLOCK", 20)
+			}
+			if isBlocked && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
+				return &cliExitError{code: 20}
+			}
+		}
 		req, err := http.NewRequestWithContext(ctx, "GET", report.Provenance.TarballURL, nil)
 		if err == nil {
 			req.Header.Set("User-Agent", "Argus/1.0")
-			client := &http.Client{Timeout: 5 * time.Second}
+			client := &http.Client{
+				Timeout: 5 * time.Second,
+				CheckRedirect: func(r *http.Request, via []*http.Request) error {
+					if len(via) >= 10 {
+						return fmt.Errorf("stopped after 10 redirects")
+					}
+					if epvpActive && r.URL != nil {
+						if err := epvpPol.CheckRegistryURL(r.URL.String()); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
+			}
 			resp, err := client.Do(req)
 			if err == nil && resp.StatusCode == http.StatusOK {
 				data, err := io.ReadAll(io.LimitReader(resp.Body, 25*1024*1024))
@@ -362,6 +414,9 @@ func runVet(cmd *cobra.Command, args []string) error {
 		if !isBlocked {
 			return nil
 		}
+		if epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
+			return &cliExitError{code: 20}
+		}
 		if report.TotalScore < 80 && !report.Provenance.IsSecurityTombstone && report.RiskLevel != model.RiskLevelCritical {
 			fmt.Printf("\n⚠ Package risk score is %d/100 (Blocked by threshold/policy). Proceed with installation? [y/N]: ", report.TotalScore)
 			var response string
@@ -381,6 +436,9 @@ func runVet(cmd *cobra.Command, args []string) error {
 	}
 
 	// Non-Interactive / CI Policies (never bypassable in read-only `argus vet`)
+	if (hardBlocked || strictOnlyBlocked) && epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
+		return &cliExitError{code: 20}
+	}
 	if hardBlocked {
 		return &cliExitError{code: 1}
 	}
@@ -393,6 +451,10 @@ func runVet(cmd *cobra.Command, args []string) error {
 
 // runVetLockfile audits a project lockfile for unpinned/tampered checksums and hallucinated packages.
 func runVetLockfile(cmd *cobra.Command, filePath string) error {
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -415,6 +477,11 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	parser, eco, err := lockfile.Detect(filePath)
 	if err != nil {
 		return fmt.Errorf("lockfile format detection failed for %s: %w", filePath, err)
+	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, eco, "", nil, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
 	}
 
 	deps, err := parser.Parse(f)
@@ -475,6 +542,25 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 				if targetEco == "" {
 					targetEco = eco
 				}
+				if epvpActive {
+					if pErr := enforceEPVPTarget(epvpPol, targetEco, "", nil, nil); pErr != nil {
+						results <- &model.RiskReport{
+							Package:         dep.Name,
+							Ecosystem:       targetEco,
+							ResolvedVersion: dep.Version,
+							TotalScore:      100,
+							RiskLevel:       model.RiskLevelCritical,
+							Blocked:         true,
+							Safe:            false,
+							Verdict:         model.VerdictBlock,
+							Action:          "block",
+							Penalties: []model.HeuristicFinding{
+								{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
+							},
+						}
+						continue
+					}
+				}
 
 				var rep *model.RiskReport
 				var vErr error
@@ -510,6 +596,20 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 							},
 						},
 					}
+				} else if epvpActive {
+					if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
+						rep.Blocked = true
+						rep.Safe = false
+						rep.Verdict = model.VerdictBlock
+						rep.Action = "block"
+						if pErr != nil {
+							rep.TotalScore = 100
+							rep.RiskLevel = model.RiskLevelCritical
+							rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
+							})
+						}
+					}
 				}
 				results <- rep
 			}
@@ -527,9 +627,10 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	var allReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
 
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	for rep := range results {
 		allReports = append(allReports, rep)
-		blocked, clean := classifyBatchReport(rep, threshold)
+		blocked, clean := classifyBatchReportWithStrict(rep, threshold, effStrict)
 		switch {
 		case blocked:
 			blockedCount++
@@ -644,10 +745,10 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	}
 
 	if blockedCount > 0 {
-		return &cliExitError{code: 1}
+		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
 	}
 
-	if strictMode && warningCount > 0 {
+	if effStrict && warningCount > 0 {
 		return &cliExitError{code: 2}
 	}
 
@@ -714,6 +815,15 @@ func renderLockfileSummary(w io.Writer, filePath string, total, clean, warning, 
 
 // runVetDiff audits git diff for weaponized execution traps and hallucinated import dependencies.
 func runVetDiff(cmd *cobra.Command, args []string) error {
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, "", "", nil, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
+	}
 	workDir := ""
 	if len(args) > 0 {
 		workDir = args[0]
@@ -757,6 +867,7 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	// 3. Hallucinated Imports Auditing
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	var candidates []ast.ImportCandidate
 	if len(rawDiff) > 0 {
 		var extractErr error
@@ -809,6 +920,25 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 			go func() {
 				defer wg.Done()
 				for cand := range jobs {
+					if epvpActive {
+						if pErr := enforceEPVPTarget(epvpPol, cand.Ecosystem, "", nil, nil); pErr != nil {
+							results <- &model.RiskReport{
+								Package:         cand.PackageName,
+								Ecosystem:       cand.Ecosystem,
+								ResolvedVersion: "policy-blocked",
+								TotalScore:      100,
+								RiskLevel:       model.RiskLevelCritical,
+								Blocked:         true,
+								Safe:            false,
+								Verdict:         model.VerdictBlock,
+								Action:          "block",
+								Penalties: []model.HeuristicFinding{
+									{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
+								},
+							}
+							continue
+						}
+					}
 					var rep *model.RiskReport
 					var vErr error
 
@@ -843,6 +973,20 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 								},
 							},
 						}
+					} else if epvpActive {
+						if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
+							rep.Blocked = true
+							rep.Safe = false
+							rep.Verdict = model.VerdictBlock
+							rep.Action = "block"
+							if pErr != nil {
+								rep.TotalScore = 100
+								rep.RiskLevel = model.RiskLevelCritical
+								rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+									RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
+								})
+							}
+						}
 					}
 					results <- rep
 				}
@@ -859,7 +1003,7 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 
 		for rep := range results {
 			allImportReports = append(allImportReports, rep)
-			blocked, clean := classifyBatchReport(rep, threshold)
+			blocked, clean := classifyBatchReportWithStrict(rep, threshold, effStrict)
 			switch {
 			case blocked:
 				blockedCount++
@@ -994,10 +1138,13 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	if weaponizedBlocked || blockedCount > 0 {
+		if blockedCount > 0 {
+			return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
+		}
 		return &cliExitError{code: 1}
 	}
 
-	if strictMode && warningCount > 0 {
+	if effStrict && warningCount > 0 {
 		return &cliExitError{code: 2}
 	}
 
@@ -1153,9 +1300,23 @@ func parseVetStdinTargets(r io.Reader, ecoFlag string) ([]stdinVetTarget, error)
 }
 
 func runVetStdin(cmd *cobra.Command) error {
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
 	targets, err := parseVetStdinTargets(cmd.InOrStdin(), vetEcosystem)
 	if err != nil {
 		return err
+	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, "", vetEcosystem, nil, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
+		for _, t := range targets {
+			if pErr := enforceEPVPTarget(epvpPol, t.Ecosystem, "", nil, nil); pErr != nil {
+				return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+			}
+		}
 	}
 
 	out := cmd.OutOrStdout()
@@ -1172,6 +1333,9 @@ func runVetStdin(cmd *cobra.Command) error {
 	}
 	effThreshold := threshold
 	effStrict := strictMode
+	if epvpActive && epvpPol.StrictSlopsquatting {
+		effStrict = true
+	}
 	if entPolicy != nil {
 		if entPolicy.Threshold > 0 && !cmd.Flags().Changed("threshold") {
 			effThreshold = entPolicy.Threshold
@@ -1308,20 +1472,37 @@ func runVetStdin(cmd *cobra.Command) error {
 							continue
 						}
 					}
-					if allowed, reason := entPolicy.MatchAllowlist(t.Name, rep.Provenance.AuthorName); allowed {
-						rep.TotalScore = 0
-						rep.RiskLevel = model.RiskLevelLow
-						rep.Blocked = false
-						rep.Safe = true
-						rep.Verdict = model.VerdictAllow
-						rep.Action = "allow"
-						rep.Offsets = append(rep.Offsets, model.MitigatingOffsetFinding{
-							OffsetID:    "MO-POLICY",
-							Name:        "Enterprise Allowlist Exemption",
-							Credits:     100,
-							Description: reason,
-							Triggered:   true,
-						})
+					if !epvpActive {
+						if allowed, reason := entPolicy.MatchAllowlist(t.Name, rep.Provenance.AuthorName); allowed {
+							rep.TotalScore = 0
+							rep.RiskLevel = model.RiskLevelLow
+							rep.Blocked = false
+							rep.Safe = true
+							rep.Verdict = model.VerdictAllow
+							rep.Action = "allow"
+							rep.Offsets = append(rep.Offsets, model.MitigatingOffsetFinding{
+								OffsetID:    "MO-POLICY",
+								Name:        "Enterprise Allowlist Exemption",
+								Credits:     100,
+								Description: reason,
+								Triggered:   true,
+							})
+						}
+					}
+				}
+				if vErr == nil && epvpActive {
+					if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
+						rep.Blocked = true
+						rep.Safe = false
+						rep.Verdict = model.VerdictBlock
+						rep.Action = "block"
+						if pErr != nil {
+							rep.TotalScore = 100
+							rep.RiskLevel = model.RiskLevelCritical
+							rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
+							})
+						}
 					}
 				}
 				results <- rep
@@ -1347,7 +1528,7 @@ func runVetStdin(cmd *cobra.Command) error {
 				break
 			}
 		}
-		hardBlocked := rep.TotalScore >= 80 || rep.RiskLevel == model.RiskLevelCritical || rep.Provenance.IsSecurityTombstone || rep.TotalScore >= effThreshold
+		hardBlocked := rep.Blocked || rep.TotalScore >= 80 || rep.RiskLevel == model.RiskLevelCritical || rep.Provenance.IsSecurityTombstone || rep.TotalScore >= effThreshold
 		warnOrVeto := rep.RiskLevel == model.RiskLevelHigh || rep.RiskLevel == model.RiskLevelMedium || rep.TotalScore >= 30 || hasVeto
 		if hardBlocked {
 			rep.Blocked = true
@@ -1457,7 +1638,7 @@ func runVetStdin(cmd *cobra.Command) error {
 	}
 
 	if blockedCount > 0 {
-		return &cliExitError{code: 1}
+		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
 	}
 	if effStrict && warningCount > 0 {
 		return &cliExitError{code: 2}

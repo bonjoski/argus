@@ -3,33 +3,88 @@ package shim
 import (
 	"fmt"
 	"strings"
+
+	"bonjoski/argus/internal/policy/epvp"
 )
 
-var canonicalPublicRegistries = map[string]bool{
-	"https://registry.npmjs.org":          true,
-	"https://registry.yarnpkg.com":        true,
-	"https://pypi.org/simple":             true,
-	"https://index.crates.io":             true,
-	"sparse+https://index.crates.io":      true,
-	"https://proxy.golang.org":            true,
-	"https://proxy.golang.org,direct":     true,
-	"https://rubygems.org":                true,
-	"https://api.nuget.org/v3/index.json": true,
-	"https://repo.packagist.org":          true,
+var canonicalPublicRegistries = []string{
+	"https://registry.npmjs.org",
+	"https://registry.yarnpkg.com",
+	"https://pypi.org/simple",
+	"https://index.crates.io",
+	"https://crates.io",
+	"https://proxy.golang.org",
+	"https://rubygems.org",
+	"https://api.nuget.org/v3/index.json",
+	"https://repo.packagist.org",
 }
 
 func isCanonicalRegistryURL(raw string) bool {
-	u := strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
-	if u == "" || u == "off" {
+	u := strings.TrimSpace(raw)
+	if u == "" || strings.EqualFold(u, "off") {
 		return true
 	}
-	return canonicalPublicRegistries[u]
+	return epvp.CheckRegistryList(u, canonicalPublicRegistries, nil) == nil
 }
 
 // ValidateRegistryOverrides blocks non-allowlisted custom registry/index flags and environment
 // variables so an attacker cannot pass Argus vetting against public npm/PyPI while fetching
 // malicious packages from an attacker-controlled registry (ARG-02 registry mismatch attack).
 func ValidateRegistryOverrides(tool string, args []string, env []string) error {
+	return ValidateRegistryOverridesWithPolicy(tool, args, env, nil, nil)
+}
+
+// ValidateRegistryOverridesWithPolicy enforces canonical registry guards tightened by
+// EPVP allowed_registries and blocked_registries lists.
+func ValidateRegistryOverridesWithPolicy(tool string, args []string, env []string, allowedRegistries, blockedRegistries []string) error {
+	checkSingleURL := func(raw string) bool {
+		if allowedRegistries != nil && len(allowedRegistries) == 0 {
+			return false
+		}
+		u := strings.TrimSpace(raw)
+		if u == "" || strings.EqualFold(u, "off") {
+			return true
+		}
+		if allowedRegistries != nil || len(blockedRegistries) > 0 {
+			allowSet := allowedRegistries
+			if allowSet == nil {
+				allowSet = canonicalPublicRegistries
+			}
+			return epvp.CheckRegistryList(u, allowSet, blockedRegistries) == nil
+		}
+		return isCanonicalRegistryURL(u)
+	}
+	isAllowed := func(envOrFlagKey, raw string) bool {
+		if allowedRegistries != nil && len(allowedRegistries) == 0 {
+			return false
+		}
+		if strings.EqualFold(envOrFlagKey, "GOPROXY") {
+			parts := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '|' })
+			if len(parts) == 0 {
+				return strings.TrimSpace(raw) == ""
+			}
+			for _, part := range parts {
+				p := strings.TrimSpace(part)
+				if p == "" {
+					return false
+				}
+				if strings.EqualFold(p, "off") {
+					continue
+				}
+				if strings.EqualFold(p, "direct") {
+					if allowedRegistries != nil {
+						return false
+					}
+					continue
+				}
+				if !checkSingleURL(p) {
+					return false
+				}
+			}
+			return true
+		}
+		return checkSingleURL(raw)
+	}
 	// 1. Inspect CLI arguments
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -101,8 +156,8 @@ func ValidateRegistryOverrides(tool string, args []string, env []string) error {
 		}
 
 		if hasFlag {
-			if flagVal == "" || !isCanonicalRegistryURL(flagVal) {
-				return fmt.Errorf("non-allowlisted custom registry %q via %s is blocked by Argus policy", flagVal, flagName)
+			if flagVal == "" || !isAllowed(flagName, flagVal) {
+				return fmt.Errorf("non-allowlisted or blocked custom registry via %s is blocked by Argus policy", flagName)
 			}
 		}
 	}
@@ -144,12 +199,12 @@ func ValidateRegistryOverrides(tool string, args []string, env []string) error {
 		if alwaysBlockedEnv[key] {
 			return fmt.Errorf("registry override environment variable %s is blocked by Argus policy", key)
 		}
-		if primaryRegistryEnv[key] && !isCanonicalRegistryURL(val) {
-			return fmt.Errorf("non-allowlisted registry override %s=%q is blocked by Argus policy", key, val)
+		if primaryRegistryEnv[key] && !isAllowed(key, val) {
+			return fmt.Errorf("non-allowlisted or blocked registry override %s is blocked by Argus policy", key)
 		}
 		// npm also honors npm_config_<scope>:registry
-		if strings.HasPrefix(key, "NPM_CONFIG_") && strings.HasSuffix(key, "REGISTRY") && !isCanonicalRegistryURL(val) {
-			return fmt.Errorf("non-allowlisted scoped npm registry override %s=%q is blocked by Argus policy", key, val)
+		if strings.HasPrefix(key, "NPM_CONFIG_") && strings.HasSuffix(key, "REGISTRY") && !isAllowed(key, val) {
+			return fmt.Errorf("non-allowlisted or blocked scoped npm registry override %s is blocked by Argus policy", key)
 		}
 	}
 

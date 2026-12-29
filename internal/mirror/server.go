@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"bonjoski/argus/internal/model"
+	"bonjoski/argus/internal/policy/epvp"
 )
 
 // BlockedResponse represents the structured JSON diagnostic payload returned on 403 Forbidden.
@@ -271,9 +272,55 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
+// CheckUpstreamPolicy enforces EPVP package-manager and upstream registry policy
+// consistently across CLI startup and every mirror HTTP route.
+func CheckUpstreamPolicy(pol *epvp.Policy, eco model.Ecosystem, upstreamURL string) error {
+	if pol == nil {
+		return nil
+	}
+	if err := pol.CheckPackageManager(string(eco)); err != nil {
+		return err
+	}
+	if upstreamURL == "" {
+		return nil
+	}
+	if eco == model.EcosystemPyPI {
+		if u, err := url.Parse(upstreamURL); err == nil && (u.Path == "" || u.Path == "/") {
+			base := strings.TrimRight(upstreamURL, "/")
+			if err := pol.CheckRegistryURL(base + "/simple"); err != nil {
+				return err
+			}
+			for _, sub := range []string{"/pypi", "/packages"} {
+				if err := epvp.CheckRegistryList(base+sub, nil, pol.BlockedRegistries); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	return pol.CheckRegistryURL(upstreamURL)
+}
+
+func hasVetoPenalty(rep *model.RiskReport) bool {
+	if rep == nil {
+		return false
+	}
+	for _, p := range rep.Penalties {
+		if p.Triggered && (p.RuleID == "HR-05B" || p.RuleID == "HR-06" || p.RuleID == "HR-10" || p.RuleID == "HR-11") {
+			return true
+		}
+	}
+	return false
+}
+
 // handleNPM intercepts and proxies npm registry requests.
 func (s *Server) handleNPM(w http.ResponseWriter, r *http.Request) {
 	atomic.AddInt64(&s.totalRequests, 1)
+
+	if err := CheckUpstreamPolicy(s.cfg.EPVP, model.EcosystemNPM, s.cfg.UpstreamNPM); err != nil {
+		s.blockRequest(w, model.EcosystemNPM, "", "", 100, model.RiskLevelCritical, []string{err.Error()})
+		return
+	}
 
 	strippedPath := strings.TrimPrefix(r.URL.Path, "/npm")
 	if strippedPath == "" || !strings.HasPrefix(strippedPath, "/") {
@@ -293,6 +340,11 @@ func (s *Server) handleNPM(w http.ResponseWriter, r *http.Request) {
 // handlePyPI intercepts and proxies PyPI registry requests.
 func (s *Server) handlePyPI(w http.ResponseWriter, r *http.Request) {
 	atomic.AddInt64(&s.totalRequests, 1)
+
+	if err := CheckUpstreamPolicy(s.cfg.EPVP, model.EcosystemPyPI, s.cfg.UpstreamPyPI); err != nil {
+		s.blockRequest(w, model.EcosystemPyPI, "", "", 100, model.RiskLevelCritical, []string{err.Error()})
+		return
+	}
 
 	strippedPath := strings.TrimPrefix(r.URL.Path, "/pypi")
 	if strippedPath == "" || !strings.HasPrefix(strippedPath, "/") {
@@ -343,6 +395,11 @@ func (s *Server) handleUniversalProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := CheckUpstreamPolicy(s.cfg.EPVP, eco, upstreamBase); err != nil {
+		s.blockRequest(w, eco, "", "", 100, model.RiskLevelCritical, []string{err.Error()})
+		return
+	}
+
 	name, version, isTarget := ParseGenericEcosystemPath(eco, remainder)
 	if isTarget && name != "" {
 		if s.shouldBlock(r.Context(), eco, name, version, w, r) {
@@ -371,6 +428,19 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 // shouldBlock evaluates enterprise policy and VettingService for the target package.
 // If blocked, it writes HTTP 403 Forbidden with diagnostic JSON and returns true.
 func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, version string, w http.ResponseWriter, r *http.Request) bool {
+	if s.cfg.EPVP != nil {
+		if pErr := s.cfg.EPVP.CheckPackageManager(string(eco)); pErr != nil {
+			s.blockRequest(w, eco, pkgName, version, 100, model.RiskLevelCritical, []string{pErr.Error()})
+			return true
+		}
+		if defReg := epvp.DefaultRegistryForEcosystem(string(eco)); defReg != "" {
+			if rErr := s.cfg.EPVP.CheckRegistryURL(defReg); rErr != nil {
+				s.blockRequest(w, eco, pkgName, version, 100, model.RiskLevelCritical, []string{rErr.Error()})
+				return true
+			}
+		}
+	}
+
 	// 1. Enterprise Blocklist Rule Check
 	if s.cfg.Policy != nil {
 		if blocked, reason := s.cfg.Policy.MatchBlocklist(pkgName, ""); blocked {
@@ -379,8 +449,8 @@ func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, 
 		}
 	}
 
-	// 2. Enterprise Allowlist Rule Check
-	if s.cfg.Policy != nil {
+	// 2. Enterprise Allowlist Rule Check (disabled when EPVP is active)
+	if s.cfg.EPVP == nil && s.cfg.Policy != nil {
 		if allowed, _ := s.cfg.Policy.MatchAllowlist(pkgName, ""); allowed {
 			return false
 		}
@@ -402,10 +472,34 @@ func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, 
 		return true
 	}
 
-	// Check author against allowlist
-	if s.cfg.Policy != nil && report.Provenance.AuthorName != "" {
+	// Check author against allowlist (disabled when EPVP is active)
+	if s.cfg.EPVP == nil && s.cfg.Policy != nil && report.Provenance.AuthorName != "" {
 		if allowed, _ := s.cfg.Policy.MatchAllowlist(pkgName, report.Provenance.AuthorName); allowed {
 			return false
+		}
+	}
+
+	var reasons []string
+	isBlocked := false
+	if s.cfg.EPVP != nil {
+		if report.Provenance.TarballURL != "" {
+			if tErr := s.cfg.EPVP.CheckRegistryURL(report.Provenance.TarballURL); tErr != nil {
+				isBlocked = true
+				reasons = append(reasons, tErr.Error())
+			}
+		}
+		if s.cfg.EPVP.MinPackageAgeHours > 0 {
+			if report.Provenance.FirstReleaseDate.IsZero() {
+				isBlocked = true
+				reasons = append(reasons, fmt.Sprintf("missing first-release timestamp (min_package_age_hours=%d)", s.cfg.EPVP.MinPackageAgeHours))
+			} else if aErr := s.cfg.EPVP.CheckPackageAgeHours(time.Since(report.Provenance.FirstReleaseDate).Hours()); aErr != nil {
+				isBlocked = true
+				reasons = append(reasons, aErr.Error())
+			}
+		}
+		if s.cfg.EPVP.MinQuarryReputationScore > 0 && (100-report.TotalScore) < s.cfg.EPVP.MinQuarryReputationScore {
+			isBlocked = true
+			reasons = append(reasons, fmt.Sprintf("reputation %d/100 below min_quarry_reputation_score=%d", 100-report.TotalScore, s.cfg.EPVP.MinQuarryReputationScore))
 		}
 	}
 
@@ -414,13 +508,15 @@ func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, 
 		threshold = 50
 	}
 
-	isBlocked := report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical || report.Provenance.IsSecurityTombstone
-	if s.cfg.Strict && (report.TotalScore >= 30 || report.RiskLevel == model.RiskLevelMedium || report.RiskLevel == model.RiskLevelHigh) {
+	if report.Blocked || report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical || report.Provenance.IsSecurityTombstone {
+		isBlocked = true
+	}
+	effStrict := s.cfg.Strict || (s.cfg.EPVP != nil && s.cfg.EPVP.StrictSlopsquatting)
+	if effStrict && (report.TotalScore >= 30 || report.RiskLevel == model.RiskLevelMedium || report.RiskLevel == model.RiskLevelHigh || hasVetoPenalty(report)) {
 		isBlocked = true
 	}
 
 	if isBlocked {
-		reasons := make([]string, 0, len(report.Penalties))
 		for _, p := range report.Penalties {
 			if p.Triggered {
 				reasons = append(reasons, fmt.Sprintf("%s: %s", p.RuleID, p.Name))

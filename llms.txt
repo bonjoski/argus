@@ -22,6 +22,7 @@
 - `argus mirror start`: Starts an inline pre-flight registry mirror proxy.
 - `argus cache`: Inspects or clears local SQLite reputation cache (`~/.argus/cache.db`).
 - `argus policy manifest|validate`: Emits PPMS v1 manifest or validates `.argusrc.yaml`/stdin policy.
+- Startup EPVP enforcement: `BONJOSKI_POLICY_ARGUS` (`<=64 KiB` JSON) is validated fail-closed at startup (exit `10` redacted error; `--help`/`version`/`doctor`/`policy manifest`/`policy validate` exempt) and enforces `blocked_registries`, `allowed_registries`, `strict_slopsquatting`, `min_package_age_hours`, `action_on_breach`, and `supported_package_managers` (exit `20` on policy block).
 - `argus rules status|verify|update|pack`: Inspects, verifies, atomically updates, or builds ML-DSA-87-signed detached Quarry rule packs (`rules-YYYY.MM.DD.N`) without bumping binary `VERSION`.
 - `argus quarantine` / `argus sanitize` / `argus sandbox` / `argus git-hook` / `argus test` / `argus version`: Quarantine, de-weaponization, sandbox isolation, git hooks, self-tests, and version provenance.
 

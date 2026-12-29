@@ -158,6 +158,8 @@
             "composer",
             "maven",
             "nuget",
+            "pub",
+            "hex",
             "swift"
           ]
         },

@@ -19,6 +19,7 @@ import (
 	"bonjoski/argus/internal/heuristics"
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/policy"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/service"
@@ -93,12 +94,22 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		_ = cmd.Flags().Set("dry-run", "false")
 	}()
 
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
+
 	tool, eco, targets, resolveErr := resolveToolAndTargetsWithFlag(args, addEcosystem)
 	if resolveErr != nil {
 		return resolveErr
 	}
 	if len(targets) == 0 {
 		return fmt.Errorf("no package targets specified to install")
+	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, eco, tool, targets, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
 	}
 
 	ctx := cmd.Context()
@@ -151,8 +162,10 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		vettingService = service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
 	}
 
-	if regErr := shim.ValidateRegistryOverrides(tool, targets, os.Environ()); regErr != nil {
-		return fmt.Errorf("PRE-FLIGHT BLOCK: %w", regErr)
+	if !epvpActive {
+		if regErr := shim.ValidateRegistryOverrides(tool, targets, os.Environ()); regErr != nil {
+			return fmt.Errorf("PRE-FLIGHT BLOCK: %w", regErr)
+		}
 	}
 
 	entPolicy, polErr := policy.Load("")
@@ -169,6 +182,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 	effectiveThreshold := threshold
 	effectiveStrict := strictMode
+	if epvpActive && epvpPol.StrictSlopsquatting {
+		effectiveStrict = true
+	}
 	if entPolicy != nil {
 		if entPolicy.Threshold > 0 && !cmd.Flags().Changed("threshold") {
 			effectiveThreshold = entPolicy.Threshold
@@ -254,12 +270,33 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			}
 		}
 
-		isBlocked := report.TotalScore >= effectiveThreshold ||
+		epvpBreached := false
+		if epvpActive {
+			if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil {
+				return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+			} else if breached {
+				epvpBreached = true
+			}
+		}
+
+		isBlocked := epvpBreached || report.Blocked || report.TotalScore >= effectiveThreshold ||
 			report.RiskLevel == model.RiskLevelCritical ||
 			(effectiveStrict && (report.RiskLevel == model.RiskLevelHigh || report.RiskLevel == model.RiskLevelMedium || report.TotalScore >= 30))
 
 		if isBlocked {
 			if addForceCritical {
+				if epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
+					return &ux.FixForwardError{
+						Tool:           "argus",
+						Code:           "ARGUS_POLICY_BLOCK",
+						EnvVar:         epvp.PolicyEnvVar,
+						Field:          "action_on_breach",
+						Summary:        fmt.Sprintf("POLICY BLOCK (non-overridable): action_on_breach=%s forbids --force-critical", epvpPol.ActionOnBreach),
+						RemediationCmd: "Remove the blocked package or adjust policy action_on_breach",
+						WhyOneLiner:    "BONJOSKI_POLICY_ARGUS enforces fail-closed blocking on breach.",
+						ExitCode:       20,
+					}
+				}
 				if overrideErr := evaluateCriticalOverride(eco, pkgName, pkgVersion, report, entPolicy, addForceCritical, addForceReason, isNonInteractive, auditLogPath); overrideErr != nil {
 					return overrideErr
 				}
@@ -275,6 +312,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				}
 			}
 			fmt.Fprintf(os.Stderr, "   Halting execution before %s is invoked. (If explicitly authorized, re-run with `--force-critical --reason \"<justification>\"`)\n\n", tool)
+			if epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
+				return &cliExitError{code: 20}
+			}
 			return &cliExitError{code: 1}
 		}
 
