@@ -3,8 +3,10 @@ name: "CodeQL Security Analysis"
 on:
   push:
     branches: [ main ]
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
     branches: [ main ]
+    paths-ignore: ['**.md', 'docs/**']
   schedule:
     - cron: '0 0 * * 0'
   workflow_dispatch:
@@ -12,10 +14,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   analyze:
     name: CodeQL Analysis
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: read
