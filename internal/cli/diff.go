@@ -19,6 +19,7 @@ import (
 	"bonjoski/argus/internal/heuristics"
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/output"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/service"
 	"bonjoski/argus/internal/vcs"
@@ -59,6 +60,15 @@ type diffSummary struct {
 }
 
 func runDiff(cmd *cobra.Command, args []string) error {
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, "", "", nil, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
+	}
 	if err := validateThreshold(threshold); err != nil {
 		return err
 	}
@@ -159,6 +169,25 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		go func() {
 			defer wg.Done()
 			for cand := range jobs {
+				if epvpActive {
+					if pErr := enforceEPVPTarget(epvpPol, cand.Ecosystem, "", nil, nil); pErr != nil {
+						results <- &model.RiskReport{
+							Package:         cand.PackageName,
+							Ecosystem:       cand.Ecosystem,
+							ResolvedVersion: "policy-blocked",
+							TotalScore:      100,
+							RiskLevel:       model.RiskLevelCritical,
+							Blocked:         true,
+							Safe:            false,
+							Verdict:         model.VerdictBlock,
+							Action:          "block",
+							Penalties: []model.HeuristicFinding{
+								{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
+							},
+						}
+						continue
+					}
+				}
 				var rep *model.RiskReport
 				var vErr error
 
@@ -196,6 +225,20 @@ func runDiff(cmd *cobra.Command, args []string) error {
 							},
 						},
 					}
+				} else if epvpActive {
+					if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
+						rep.Blocked = true
+						rep.Safe = false
+						rep.Verdict = model.VerdictBlock
+						rep.Action = "block"
+						if pErr != nil {
+							rep.TotalScore = 100
+							rep.RiskLevel = model.RiskLevelCritical
+							rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
+							})
+						}
+					}
 				}
 
 				results <- rep
@@ -214,9 +257,10 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	var allReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
 
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	for rep := range results {
 		allReports = append(allReports, rep)
-		blocked, clean := classifyBatchReport(rep, threshold)
+		blocked, clean := classifyBatchReportWithStrict(rep, threshold, effStrict)
 		switch {
 		case blocked:
 			blockedCount++
@@ -258,6 +302,9 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	if !weaponReport.Allowed || blockedCount > 0 {
+		if blockedCount > 0 {
+			return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
+		}
 		return &cliExitError{code: 1}
 	}
 

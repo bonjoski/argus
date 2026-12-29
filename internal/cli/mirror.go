@@ -15,7 +15,9 @@ import (
 	"bonjoski/argus/internal/cache"
 	"bonjoski/argus/internal/heuristics"
 	"bonjoski/argus/internal/mirror"
+	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/policy"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/service"
 	"bonjoski/argus/internal/vcs"
@@ -61,6 +63,9 @@ func newMirrorStartCmd() *cobra.Command {
 		Use:   "start",
 		Short: "Start the Argus registry mirror proxy (foreground or background daemon)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := validateMirrorPolicy(); err != nil {
+				return err
+			}
 			if err := validateThreshold(threshold); err != nil {
 				return err
 			}
@@ -109,7 +114,35 @@ func newMirrorRunCmd() *cobra.Command {
 	return cmd
 }
 
+func validateMirrorPolicy() (*epvp.Policy, error) {
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return nil, epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
+	if !epvpActive {
+		return nil, nil
+	}
+	if pErr := enforceEPVPTarget(epvpPol, "", "", nil, os.Environ()); pErr != nil {
+		return nil, epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+	}
+	if mirrorUpstreamNPM != "" {
+		if err := mirror.CheckUpstreamPolicy(&epvpPol, model.EcosystemNPM, mirrorUpstreamNPM); err != nil {
+			return nil, epvpPolicyFixForward(err, "ARGUS_POLICY_BLOCK", 20)
+		}
+	}
+	if mirrorUpstreamPyPI != "" {
+		if err := mirror.CheckUpstreamPolicy(&epvpPol, model.EcosystemPyPI, mirrorUpstreamPyPI); err != nil {
+			return nil, epvpPolicyFixForward(err, "ARGUS_POLICY_BLOCK", 20)
+		}
+	}
+	return &epvpPol, nil
+}
+
 func runMirrorServer(cmd *cobra.Command) error {
+	epvpPtr, polErr := validateMirrorPolicy()
+	if polErr != nil {
+		return polErr
+	}
 	if err := validateThreshold(threshold); err != nil {
 		return err
 	}
@@ -164,11 +197,12 @@ func runMirrorServer(cmd *cobra.Command) error {
 		UpstreamPyPI:   mirrorUpstreamPyPI,
 		VettingService: vettingService,
 		Policy:         entPolicy,
+		EPVP:           epvpPtr,
 		PIDFile:        mirrorPIDPath,
 		StateFile:      statePath,
 		Threshold:      threshold,
 		ThresholdSet:   cmd.Flags().Changed("threshold"),
-		Strict:         strictMode,
+		Strict:         strictMode || (epvpPtr != nil && epvpPtr.StrictSlopsquatting),
 	}
 
 	server := mirror.NewServer(cfg)

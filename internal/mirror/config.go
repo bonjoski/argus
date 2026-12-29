@@ -5,6 +5,7 @@ import (
 
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/policy"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/service"
 )
 
@@ -20,6 +21,7 @@ type Config struct {
 	Strict          bool
 	VettingService  *service.VettingService
 	Policy          *policy.Policy
+	EPVP            *epvp.Policy
 	PIDFile         string
 	LogFile         string
 	StateFile       string

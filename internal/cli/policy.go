@@ -3,10 +3,13 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/policy/epvp"
+	"bonjoski/argus/internal/shim"
 	"bonjoski/argus/pkg/ux"
 )
 
@@ -76,4 +79,83 @@ func newPolicyCmd() *cobra.Command {
 	policyCmd.AddCommand(manifestCmd)
 	policyCmd.AddCommand(validateCmd)
 	return policyCmd
+}
+
+func enforceEPVPTarget(pol epvp.Policy, eco model.Ecosystem, tool string, overrides []string, env []string) error {
+	if tool != "" {
+		if err := pol.CheckPackageManager(tool); err != nil {
+			return err
+		}
+	}
+	if eco != "" {
+		if err := pol.CheckPackageManager(string(eco)); err != nil {
+			return err
+		}
+		if defReg := epvp.DefaultRegistryForEcosystem(string(eco)); defReg != "" {
+			if err := pol.CheckRegistryURL(defReg); err != nil {
+				return err
+			}
+		}
+	}
+	if overrides != nil || env != nil {
+		if err := shim.ValidateRegistryOverridesWithPolicy(tool, overrides, env, pol.AllowedRegistries, pol.BlockedRegistries); err != nil {
+			return &epvp.PolicyError{
+				Field:   "allowed_registries",
+				Code:    "POLICY_BLOCK",
+				Message: err.Error(),
+			}
+		}
+	}
+	return nil
+}
+
+// applyEPVPToReport enforces tarball registry, package age (fail-closed when
+// FirstReleaseDate is zero), and min_quarry_reputation_score against rep.
+func applyEPVPToReport(pol epvp.Policy, rep *model.RiskReport) (error, bool) {
+	if rep == nil {
+		return nil, false
+	}
+	if rep.Provenance.TarballURL != "" {
+		if err := pol.CheckRegistryURL(rep.Provenance.TarballURL); err != nil {
+			return err, true
+		}
+	}
+	if pol.MinPackageAgeHours > 0 {
+		if rep.Provenance.FirstReleaseDate.IsZero() {
+			return &epvp.PolicyError{
+				Field:   "min_package_age_hours",
+				Code:    "POLICY_BLOCK",
+				Message: fmt.Sprintf("package %s lacks verifiable first-release timestamp required by min_package_age_hours=%d", rep.Package, pol.MinPackageAgeHours),
+			}, true
+		}
+		ageHours := time.Since(rep.Provenance.FirstReleaseDate).Hours()
+		if err := pol.CheckPackageAgeHours(ageHours); err != nil {
+			return err, true
+		}
+	}
+	if pol.MinQuarryReputationScore > 0 {
+		reputation := 100 - rep.TotalScore
+		if reputation < pol.MinQuarryReputationScore {
+			rep.Blocked = true
+			rep.Safe = false
+			rep.Verdict = model.VerdictBlock
+			rep.Action = "block"
+			rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+				RuleID:      "EPVP-REP",
+				Name:        "Quarry Reputation Floor Violation",
+				Points:      rep.TotalScore,
+				Description: fmt.Sprintf("Reputation score %d/100 is below policy min_quarry_reputation_score=%d", reputation, pol.MinQuarryReputationScore),
+				Triggered:   true,
+			})
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+func epvpBlockExitCode(pol epvp.Policy, active bool, fallback int) int {
+	if active && (pol.ActionOnBreach == "SIGKILL" || pol.ActionOnBreach == "BLOCK") {
+		return 20
+	}
+	return fallback
 }

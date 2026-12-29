@@ -19,6 +19,7 @@ import (
 	"bonjoski/argus/internal/inspector"
 	"bonjoski/argus/internal/lockfile"
 	"bonjoski/argus/internal/model"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/shim"
 	"bonjoski/argus/pkg/quarry"
 	"bonjoski/argus/pkg/ux"
@@ -247,6 +248,19 @@ func (h *DefaultToolHandler) HandleVet(ctx context.Context, rawArgs json.RawMess
 		}
 	}
 
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return buildPolicyDenyResult(
+			"BONJOSKI_POLICY_ARGUS failed fail-closed PPMS v1 schema validation.",
+			"argus policy validate --stdin",
+			sanitizeSingleLineMCP(envErr.Error()),
+			"",
+		), nil
+	}
+	if epvpActive && epvpPol.StrictSlopsquatting {
+		strict = true
+	}
+
 	if strings.TrimSpace(args.Command) == "" && strings.TrimSpace(args.ManifestPath) == "" {
 		return buildPolicyDenyResult(
 			"Missing required 'command' or 'manifest_path' argument for argus_vet.",
@@ -262,6 +276,22 @@ func (h *DefaultToolHandler) HandleVet(ctx context.Context, rawArgs json.RawMess
 
 	// 1. Vet command if provided
 	if strings.TrimSpace(args.Command) != "" {
+		if epvpActive {
+			cmdFields := strings.Fields(args.Command)
+			pmTool := ""
+			if len(cmdFields) > 0 {
+				pmTool = strings.ToLower(filepath.Base(cmdFields[0]))
+			}
+			cmdEco, _, _ := extractCommandPackages(args.Command)
+			if err := checkMCPPolicy(epvpPol, pmTool, cmdEco, cmdFields); err != nil {
+				return buildPolicyDenyResult(
+					sanitizeSingleLineMCP(err.Error()),
+					"argus policy validate --stdin",
+					"Active BONJOSKI_POLICY_ARGUS blocks disallowed ecosystems, package managers, or registries.",
+					"",
+				), nil
+			}
+		}
 		subjects = append(subjects, Subject{
 			Name:   "command",
 			Digest: map[string]string{"sha512": sha512Hex([]byte(args.Command))},
@@ -281,6 +311,38 @@ func (h *DefaultToolHandler) HandleVet(ctx context.Context, rawArgs json.RawMess
 				"Manifest paths must stay strictly within the workspace root and must not traverse symlinks.",
 				"",
 			), nil
+		}
+		if epvpActive {
+			if err := checkMCPPolicy(epvpPol, "", "", nil); err != nil {
+				return buildPolicyDenyResult(
+					sanitizeSingleLineMCP(err.Error()),
+					"argus policy validate --stdin",
+					"Active BONJOSKI_POLICY_ARGUS blocks disallowed registry environment overrides.",
+					"",
+				), nil
+			}
+			if manEco := inferManifestEcosystem(args.ManifestPath); manEco != "" {
+				if err := checkMCPPolicy(epvpPol, "", manEco, nil); err != nil {
+					return buildPolicyDenyResult(
+						sanitizeSingleLineMCP(err.Error()),
+						"argus policy validate --stdin",
+						"Active BONJOSKI_POLICY_ARGUS blocks manifest ecosystem or registry.",
+						"",
+					), nil
+				}
+			}
+			for _, f := range mFindings {
+				if f.Ecosystem != "" {
+					if err := checkMCPPolicy(epvpPol, "", f.Ecosystem, nil); err != nil {
+						return buildPolicyDenyResult(
+							sanitizeSingleLineMCP(err.Error()),
+							"argus policy validate --stdin",
+							"Active BONJOSKI_POLICY_ARGUS blocks manifest ecosystem or registry.",
+							"",
+						), nil
+					}
+				}
+			}
 		}
 		if mSubj != nil {
 			subjects = append(subjects, *mSubj)
@@ -1232,4 +1294,45 @@ func notifyArgusSocketNonBlocking(sessionID string, f *vetFinding) {
 	defer cancel()
 	client := daemon.NewClient(sockPath).WithTimeout(15 * time.Millisecond)
 	_ = client.Ping(ctx)
+}
+
+func checkMCPPolicy(pol epvp.Policy, pmTool string, eco model.Ecosystem, cmdFields []string) error {
+	if pmTool != "" {
+		if err := pol.CheckPackageManager(pmTool); err != nil {
+			return err
+		}
+	}
+	if eco != "" {
+		if err := pol.CheckPackageManager(string(eco)); err != nil {
+			return err
+		}
+		if defReg := epvp.DefaultRegistryForEcosystem(string(eco)); defReg != "" {
+			if err := pol.CheckRegistryURL(defReg); err != nil {
+				return err
+			}
+		}
+	}
+	return shim.ValidateRegistryOverridesWithPolicy(pmTool, cmdFields, os.Environ(), pol.AllowedRegistries, pol.BlockedRegistries)
+}
+
+func inferManifestEcosystem(manifestPath string) model.Ecosystem {
+	if _, eco, err := lockfile.Detect(manifestPath); err == nil && eco != "" {
+		return eco
+	}
+	base := strings.ToLower(filepath.Base(manifestPath))
+	if strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt") {
+		return model.EcosystemPyPI
+	}
+	switch base {
+	case "package.json":
+		return model.EcosystemNPM
+	case "pyproject.toml", "setup.py", "pipfile":
+		return model.EcosystemPyPI
+	case "cargo.toml":
+		return model.EcosystemCargo
+	case "go.mod":
+		return model.EcosystemGo
+	default:
+		return ""
+	}
 }

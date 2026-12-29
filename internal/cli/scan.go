@@ -19,6 +19,7 @@ import (
 	"bonjoski/argus/internal/lockfile"
 	"bonjoski/argus/internal/model"
 	"bonjoski/argus/internal/output"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/service"
 	"bonjoski/argus/internal/vcs"
@@ -56,11 +57,15 @@ type scanSummary struct {
 }
 
 func runScan(cmd *cobra.Command, args []string) error {
+	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+	if envErr != nil {
+		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
+	}
 	if err := validateThreshold(threshold); err != nil {
 		return err
 	}
 	if astScan {
-		return runASTScan(cmd, args)
+		return runASTScan(cmd, args, epvpPol, epvpActive)
 	}
 
 	filePath := args[0]
@@ -74,6 +79,11 @@ func runScan(cmd *cobra.Command, args []string) error {
 	parser, eco, err := lockfile.Detect(filePath)
 	if err != nil {
 		return fmt.Errorf("lockfile detection failed: %w", err)
+	}
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, eco, "", nil, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
 	}
 
 	deps, err := parser.Parse(f)
@@ -126,6 +136,25 @@ func runScan(cmd *cobra.Command, args []string) error {
 				if targetEco == "" {
 					targetEco = eco
 				}
+				if epvpActive {
+					if pErr := enforceEPVPTarget(epvpPol, targetEco, "", nil, nil); pErr != nil {
+						results <- &model.RiskReport{
+							Package:         dep.Name,
+							Ecosystem:       targetEco,
+							ResolvedVersion: dep.Version,
+							TotalScore:      100,
+							RiskLevel:       model.RiskLevelCritical,
+							Blocked:         true,
+							Safe:            false,
+							Verdict:         model.VerdictBlock,
+							Action:          "block",
+							Penalties: []model.HeuristicFinding{
+								{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
+							},
+						}
+						continue
+					}
+				}
 				report, err := vettingService.Vet(ctx, targetEco, dep.Name, dep.Version)
 				if err != nil {
 					// Record synthetic error report
@@ -145,6 +174,20 @@ func runScan(cmd *cobra.Command, args []string) error {
 							},
 						},
 					}
+				} else if epvpActive {
+					if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil || breached {
+						report.Blocked = true
+						report.Safe = false
+						report.Verdict = model.VerdictBlock
+						report.Action = "block"
+						if pErr != nil {
+							report.TotalScore = 100
+							report.RiskLevel = model.RiskLevelCritical
+							report.Penalties = append(report.Penalties, model.HeuristicFinding{
+								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
+							})
+						}
+					}
 				}
 				results <- report
 			}
@@ -162,9 +205,10 @@ func runScan(cmd *cobra.Command, args []string) error {
 	var allReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
 
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	for report := range results {
 		allReports = append(allReports, report)
-		blocked, clean := classifyBatchReport(report, threshold)
+		blocked, clean := classifyBatchReportWithStrict(report, threshold, effStrict)
 		switch {
 		case blocked:
 			blockedCount++
@@ -204,10 +248,10 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 	// Exit Code Policies
 	if blockedCount > 0 {
-		return &cliExitError{code: 1}
+		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
 	}
 
-	if strictMode && warningCount > 0 {
+	if effStrict && warningCount > 0 {
 		return &cliExitError{code: 2}
 	}
 
@@ -264,7 +308,12 @@ func renderScanSummary(w *os.File, filePath string, s scanSummary) {
 	}
 }
 
-func runASTScan(cmd *cobra.Command, paths []string) error {
+func runASTScan(cmd *cobra.Command, paths []string, epvpPol epvp.Policy, epvpActive bool) error {
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, "", "", nil, os.Environ()); pErr != nil {
+			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
+		}
+	}
 	var candidateList []ast.ImportCandidate
 	seen := make(map[string]bool)
 
@@ -364,6 +413,25 @@ func runASTScan(cmd *cobra.Command, paths []string) error {
 		go func() {
 			defer wg.Done()
 			for cand := range jobs {
+				if epvpActive {
+					if pErr := enforceEPVPTarget(epvpPol, cand.Ecosystem, "", nil, nil); pErr != nil {
+						results <- &model.RiskReport{
+							Package:         cand.PackageName,
+							Ecosystem:       cand.Ecosystem,
+							ResolvedVersion: "policy-blocked",
+							TotalScore:      100,
+							RiskLevel:       model.RiskLevelCritical,
+							Blocked:         true,
+							Safe:            false,
+							Verdict:         model.VerdictBlock,
+							Action:          "block",
+							Penalties: []model.HeuristicFinding{
+								{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
+							},
+						}
+						continue
+					}
+				}
 				var report *model.RiskReport
 				var err error
 
@@ -398,6 +466,20 @@ func runASTScan(cmd *cobra.Command, paths []string) error {
 							},
 						},
 					}
+				} else if epvpActive {
+					if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil || breached {
+						report.Blocked = true
+						report.Safe = false
+						report.Verdict = model.VerdictBlock
+						report.Action = "block"
+						if pErr != nil {
+							report.TotalScore = 100
+							report.RiskLevel = model.RiskLevelCritical
+							report.Penalties = append(report.Penalties, model.HeuristicFinding{
+								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
+							})
+						}
+					}
 				}
 				results <- report
 			}
@@ -415,9 +497,10 @@ func runASTScan(cmd *cobra.Command, paths []string) error {
 	var allReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
 
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	for report := range results {
 		allReports = append(allReports, report)
-		blocked, clean := classifyBatchReport(report, threshold)
+		blocked, clean := classifyBatchReportWithStrict(report, threshold, effStrict)
 		switch {
 		case blocked:
 			blockedCount++
@@ -454,10 +537,10 @@ func runASTScan(cmd *cobra.Command, paths []string) error {
 	}
 
 	if blockedCount > 0 {
-		return &cliExitError{code: 1}
+		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
 	}
 
-	if strictMode && warningCount > 0 {
+	if effStrict && warningCount > 0 {
 		return &cliExitError{code: 2}
 	}
 

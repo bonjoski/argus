@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"bonjoski/argus/internal/heuristics"
+	"bonjoski/argus/internal/model"
+	"bonjoski/argus/internal/policy/epvp"
 	"bonjoski/argus/internal/registry"
 	"bonjoski/argus/internal/service"
 )
@@ -181,5 +183,52 @@ func TestMirrorProxyRequestBlocksAuthorityConfusionAndControlChars(t *testing.T)
 	}
 	if upstreamHits.Load() != 1 || seenHost == "" || seenHost == "127.0.0.1:8080" {
 		t.Fatalf("expected upstream host pinning, hits=%d seenHost=%q", upstreamHits.Load(), seenHost)
+	}
+}
+
+func TestMirror_EPVPBlocksNonPackageRoutesAndChecksPyPIBase(t *testing.T) {
+	pol := epvp.Policy{
+		AllowedRegistries:        epvp.DefaultPolicy().AllowedRegistries,
+		SupportedPackageManagers: []string{"go"},
+	}
+	srv := NewServer(Config{
+		EPVP: &pol,
+	})
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"npm search", "/npm/-/v1/search?text=foo"},
+		{"npm root", "/npm/"},
+		{"pypi simple index", "/pypi/simple/"},
+		{"pypi root", "/pypi/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+tc.path, nil)
+			rec := httptest.NewRecorder()
+			if tc.path[:4] == "/npm" {
+				srv.handleNPM(rec, req)
+			} else {
+				srv.handlePyPI(rec, req)
+			}
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s: expected 403 Forbidden under EPVP supported_package_managers=[go], got %d (body=%q)", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	def := epvp.DefaultPolicy()
+	if err := CheckUpstreamPolicy(&def, model.EcosystemPyPI, "https://pypi.org"); err != nil {
+		t.Fatalf("expected bare https://pypi.org to pass DefaultPolicy via CheckUpstreamPolicy, got %v", err)
+	}
+	blockedPyPI := epvp.DefaultPolicy()
+	blockedPyPI.BlockedRegistries = []string{"https://pypi.org/pypi"}
+	if err := CheckUpstreamPolicy(&blockedPyPI, model.EcosystemPyPI, "https://pypi.org"); err == nil {
+		t.Fatalf("expected blocked_registries=[https://pypi.org/pypi] to block bare https://pypi.org")
+	}
+	blockedPyPIPackages := epvp.DefaultPolicy()
+	blockedPyPIPackages.BlockedRegistries = []string{"https://pypi.org/packages"}
+	if err := CheckUpstreamPolicy(&blockedPyPIPackages, model.EcosystemPyPI, "https://pypi.org"); err == nil {
+		t.Fatalf("expected blocked_registries=[https://pypi.org/packages] to block bare https://pypi.org")
 	}
 }
