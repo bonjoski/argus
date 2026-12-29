@@ -23,6 +23,8 @@ type Store interface {
 	GetReportWithIntegrity(ctx context.Context, eco model.Ecosystem, pkg, version, expectedIntegrity string) (*model.RiskReport, string, bool, error)
 	SetReport(ctx context.Context, report *model.RiskReport, etag string, ttl time.Duration) error
 
+	Delete(ctx context.Context, eco model.Ecosystem, pkg, version string) (int64, error)
+	Clear(ctx context.Context) (int64, error)
 	Prune(ctx context.Context) (int64, error)
 	Stats(ctx context.Context) (*CacheStats, error)
 	Close() error

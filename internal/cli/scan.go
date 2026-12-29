@@ -98,12 +98,9 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 	// Initialize Cache Store
 	var cacheStore cache.Store
-	if !noCache {
-		dbPath, err := cache.DefaultCachePath()
-		if err == nil {
-			if store, sErr := cache.NewSQLiteStore(dbPath); sErr == nil {
-				cacheStore = store
-			}
+	if dbPath, err := cache.DefaultCachePath(); err == nil {
+		if store, sErr := cache.NewSQLiteStore(dbPath); sErr == nil {
+			cacheStore = store
 		}
 	}
 	if cacheStore != nil {
@@ -114,7 +111,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 	vcsVerifier := vcs.NewHTTPVerifier(nil)
 	evaluator := heuristics.DefaultEngine()
-	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -381,12 +378,9 @@ func runASTScan(cmd *cobra.Command, paths []string, epvpPol epvp.Policy, epvpAct
 	}
 
 	var cacheStore cache.Store
-	if !noCache {
-		dbPath, err := cache.DefaultCachePath()
-		if err == nil {
-			if store, sErr := cache.NewSQLiteStore(dbPath); sErr == nil {
-				cacheStore = store
-			}
+	if dbPath, err := cache.DefaultCachePath(); err == nil {
+		if store, sErr := cache.NewSQLiteStore(dbPath); sErr == nil {
+			cacheStore = store
 		}
 	}
 	if cacheStore != nil {
@@ -396,7 +390,7 @@ func runASTScan(cmd *cobra.Command, paths []string, epvpPol epvp.Policy, epvpAct
 	adapters := registry.DefaultAdapters()
 	vcsVerifier := vcs.NewHTTPVerifier(nil)
 	evaluator := heuristics.DefaultEngine()
-	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
 	ctx := cmd.Context()
 	if ctx == nil {

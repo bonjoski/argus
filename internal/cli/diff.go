@@ -143,11 +143,8 @@ func runDiff(cmd *cobra.Command, args []string) error {
 
 	// Initialize Vetting Service
 	var cacheStore cache.Store
-	if !noCache {
-		dbPath, cErr := cache.DefaultCachePath()
-		if cErr == nil {
-			cacheStore, _ = cache.NewSQLiteStore(dbPath)
-		}
+	if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
+		cacheStore, _ = cache.NewSQLiteStore(dbPath)
 	}
 	if cacheStore != nil {
 		defer cacheStore.Close()
@@ -156,7 +153,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	adapters := registry.DefaultAdapters()
 	vcsVerifier := vcs.NewHTTPVerifier(nil)
 	evaluator := heuristics.DefaultEngine()
-	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
 	// Concurrently vet candidates
 	const workerCount = 5

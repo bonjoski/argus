@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"bonjoski/argus/internal/cache"
+	"bonjoski/argus/internal/shim"
 )
 
 func newCacheCmd() *cobra.Command {
@@ -54,12 +55,84 @@ func newCacheCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to open cache: %w", err)
 			}
+			defer store.Close()
 			pruned, err := store.Prune(context.Background())
 			if err != nil {
 				return err
 			}
 
 			fmt.Printf("Pruned %d expired entries from %s\n", pruned, dbPath)
+			return nil
+		},
+	})
+
+	var deleteEco string
+	deleteCmd := &cobra.Command{
+		Use:   "delete <ecosystem> <package>[@version] | <ecosystem>:<package>[@version]",
+		Short: "Delete cached provenance and report entries for a package",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			eco, rawSpec, err := parseVetSpec(args, deleteEco)
+			if err != nil {
+				return err
+			}
+			pkgName, version, err := shim.ParseAndValidatePackageSpec(eco, rawSpec)
+			if err != nil {
+				return err
+			}
+			dbPath, err := cache.DefaultCachePath()
+			if err != nil {
+				return err
+			}
+			target := fmt.Sprintf("%s:%s", eco, pkgName)
+			if version != "" {
+				target = fmt.Sprintf("%s@%s", target, version)
+			}
+			if _, err := os.Lstat(dbPath); os.IsNotExist(err) {
+				fmt.Fprintf(cmd.OutOrStdout(), "Deleted 0 cache entries for %s from %s\n", target, dbPath)
+				return nil
+			}
+			store, err := cache.NewSQLiteStore(dbPath)
+			if err != nil {
+				return fmt.Errorf("failed to open cache: %w", err)
+			}
+			defer store.Close()
+
+			deleted, err := store.Delete(context.Background(), eco, pkgName, version)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Deleted %d cache entries for %s from %s\n", deleted, target, dbPath)
+			return nil
+		},
+	}
+	deleteCmd.Flags().StringVarP(&deleteEco, "ecosystem", "e", "", "Package ecosystem (npm, pypi, cargo, go, rubygems, maven, packagist, nuget, pub, hex, swift)")
+	cacheCmd.AddCommand(deleteCmd)
+
+	cacheCmd.AddCommand(&cobra.Command{
+		Use:   "clear",
+		Short: "Delete all cached provenance and report entries",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dbPath, err := cache.DefaultCachePath()
+			if err != nil {
+				return err
+			}
+			if _, err := os.Lstat(dbPath); os.IsNotExist(err) {
+				fmt.Fprintf(cmd.OutOrStdout(), "Cleared 0 cache entries from %s\n", dbPath)
+				return nil
+			}
+			store, err := cache.NewSQLiteStore(dbPath)
+			if err != nil {
+				return fmt.Errorf("failed to open cache: %w", err)
+			}
+			defer store.Close()
+
+			cleared, err := store.Clear(context.Background())
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Cleared %d cache entries from %s\n", cleared, dbPath)
 			return nil
 		},
 	})

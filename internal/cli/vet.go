@@ -236,11 +236,8 @@ func runVet(cmd *cobra.Command, args []string) error {
 	// Fallback to in-process service if daemon was not active or did not provide report
 	if report == nil {
 		var cacheStore cache.Store
-		if !noCache {
-			dbPath, cErr := cache.DefaultCachePath()
-			if cErr == nil {
-				cacheStore, _ = cache.NewSQLiteStore(dbPath)
-			}
+		if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
+			cacheStore, _ = cache.NewSQLiteStore(dbPath)
 		}
 		if cacheStore != nil {
 			defer cacheStore.Close()
@@ -249,7 +246,7 @@ func runVet(cmd *cobra.Command, args []string) error {
 		adapters := registry.DefaultAdapters()
 		vcsVerifier := vcs.NewHTTPVerifier(nil)
 		evaluator := heuristics.DefaultEngine()
-		vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+		vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
 		report, err = vettingService.Vet(ctx, eco, pkgName, version)
 		if err != nil {
@@ -513,11 +510,8 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 
 	// 2. Concurrently vet all dependencies for hallucination / slopsquatting
 	var cacheStore cache.Store
-	if !noCache {
-		dbPath, cErr := cache.DefaultCachePath()
-		if cErr == nil {
-			cacheStore, _ = cache.NewSQLiteStore(dbPath)
-		}
+	if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
+		cacheStore, _ = cache.NewSQLiteStore(dbPath)
 	}
 	if cacheStore != nil {
 		defer cacheStore.Close()
@@ -526,7 +520,7 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	adapters := registry.DefaultAdapters()
 	vcsVerifier := vcs.NewHTTPVerifier(nil)
 	evaluator := heuristics.DefaultEngine()
-	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
 	const workerCount = 5
 	jobs := make(chan lockfile.LockedDependency, len(deps))
@@ -891,11 +885,8 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	var cacheStore cache.Store
-	if !noCache {
-		dbPath, cErr := cache.DefaultCachePath()
-		if cErr == nil {
-			cacheStore, _ = cache.NewSQLiteStore(dbPath)
-		}
+	if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
+		cacheStore, _ = cache.NewSQLiteStore(dbPath)
 	}
 	if cacheStore != nil {
 		defer cacheStore.Close()
@@ -904,7 +895,7 @@ func runVetDiff(cmd *cobra.Command, args []string) error {
 	adapters := registry.DefaultAdapters()
 	vcsVerifier := vcs.NewHTTPVerifier(nil)
 	evaluator := heuristics.DefaultEngine()
-	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
 	var allImportReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
@@ -1380,10 +1371,8 @@ func runVetStdin(cmd *cobra.Command) error {
 	}
 
 	var cacheStore cache.Store
-	if !noCache {
-		if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
-			cacheStore, _ = cache.NewSQLiteStore(dbPath)
-		}
+	if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
+		cacheStore, _ = cache.NewSQLiteStore(dbPath)
 	}
 	if cacheStore != nil {
 		defer cacheStore.Close()
@@ -1392,7 +1381,7 @@ func runVetStdin(cmd *cobra.Command) error {
 	adapters := registry.DefaultAdapters()
 	vcsVerifier := vcs.NewHTTPVerifier(nil)
 	evaluator := heuristics.DefaultEngine()
-	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
+	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
 	const workerCount = 5
 	jobs := make(chan stdinVetTarget, len(targets))

@@ -285,6 +285,70 @@ func (s *SQLiteStore) SetReport(ctx context.Context, report *model.RiskReport, e
 	return err
 }
 
+// Delete removes cached provenance and report entries for the given ecosystem and package.
+// When version is empty, all cached versions for that ecosystem and package are removed.
+func (s *SQLiteStore) Delete(ctx context.Context, eco model.Ecosystem, pkg, version string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var res1, res2 sql.Result
+	if version != "" {
+		res1, err = tx.ExecContext(ctx, `DELETE FROM provenance_cache WHERE ecosystem = ? AND package_name = ? AND version = ?`, string(eco), pkg, version)
+		if err != nil {
+			return 0, err
+		}
+		res2, err = tx.ExecContext(ctx, `DELETE FROM report_cache WHERE ecosystem = ? AND package_name = ? AND version = ?`, string(eco), pkg, version)
+	} else {
+		res1, err = tx.ExecContext(ctx, `DELETE FROM provenance_cache WHERE ecosystem = ? AND package_name = ?`, string(eco), pkg)
+		if err != nil {
+			return 0, err
+		}
+		res2, err = tx.ExecContext(ctx, `DELETE FROM report_cache WHERE ecosystem = ? AND package_name = ?`, string(eco), pkg)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n1, _ := res1.RowsAffected()
+	n2, _ := res2.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n1 + n2, nil
+}
+
+// Clear removes all entries from both provenance_cache and report_cache.
+func (s *SQLiteStore) Clear(ctx context.Context) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res1, err := tx.ExecContext(ctx, `DELETE FROM provenance_cache`)
+	if err != nil {
+		return 0, err
+	}
+	res2, err := tx.ExecContext(ctx, `DELETE FROM report_cache`)
+	if err != nil {
+		return 0, err
+	}
+	n1, _ := res1.RowsAffected()
+	n2, _ := res2.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n1 + n2, nil
+}
+
 func (s *SQLiteStore) Prune(ctx context.Context) (int64, error) {
 	now := time.Now().UnixMilli()
 	res1, err := s.db.ExecContext(ctx, `DELETE FROM provenance_cache WHERE expires_at < ?`, now)

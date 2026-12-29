@@ -23,9 +23,10 @@ type VettingService struct {
 	adapters   map[model.Ecosystem]registry.Adapter
 	vcs        vcs.Verifier
 	sigstore   sigstore.Verifier
-	evaluator  heuristics.Evaluator
-	defaultTTL time.Duration
-	flight     singleflight.Group[*model.RiskReport]
+	evaluator       heuristics.Evaluator
+	defaultTTL      time.Duration
+	bypassCacheRead bool
+	flight          singleflight.Group[*model.RiskReport]
 }
 
 func NewVettingService(
@@ -62,6 +63,13 @@ func NewVettingService(
 // WithSigstoreVerifier configures a custom Sigstore attestation verifier (primarily for testing).
 func (s *VettingService) WithSigstoreVerifier(v sigstore.Verifier) *VettingService {
 	s.sigstore = v
+	return s
+}
+
+// WithBypassCacheRead skips Stage 0 cache reads while still writing fresh non-degraded
+// results through to the cache so stale entries are overwritten.
+func (s *VettingService) WithBypassCacheRead(bypass bool) *VettingService {
+	s.bypassCacheRead = bypass
 	return s
 }
 
@@ -113,7 +121,7 @@ func (s *VettingService) VetWithIntegrity(ctx context.Context, eco model.Ecosyst
 	}
 
 	// 1. Stage 0: Cache Check (bound to expectedIntegrity when provided)
-	if s.cache != nil && version != "" && version != "latest" {
+	if !s.bypassCacheRead && s.cache != nil && version != "" && version != "latest" {
 		if cachedReport, _, hit, err := s.cache.GetReportWithIntegrity(ctx, eco, pkgName, version, expectedIntegrity); err == nil && hit {
 			cloned := cloneRiskReport(cachedReport)
 			cloned.Cached = true

@@ -158,3 +158,72 @@ func TestVettingService_DoesNotCacheDegradedDownloadsWarn50(t *testing.T) {
 		t.Fatalf("SECURITY BYPASS: degraded WARN report (score=50, WeeklyDownloadsUnavailable=true) was cached!")
 	}
 }
+
+func TestVettingService_BypassCacheReadWritesThrough(t *testing.T) {
+	ctx := context.Background()
+	store, err := cache.NewSQLiteStore(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+
+	// Seed a stale BLOCK report for npm:stale-pkg@2.3.3.
+	stale := &model.RiskReport{
+		Package:         "stale-pkg",
+		Ecosystem:       model.EcosystemNPM,
+		ResolvedVersion: "2.3.3",
+		IntegrityHash:   "sha512-stale-pkg",
+		TotalScore:      55,
+		RiskLevel:       model.RiskLevelMedium,
+		Verdict:         model.VerdictBlock,
+		Blocked:         true,
+		Safe:            false,
+		Action:          "block",
+	}
+	if err := store.SetReport(ctx, stale, "etag-old", time.Hour); err != nil {
+		t.Fatalf("SetReport stale: %v", err)
+	}
+
+	adapter := &stubAdapter{
+		prov: &model.PackageProvenance{
+			Name:              "stale-pkg",
+			Ecosystem:         model.EcosystemNPM,
+			ResolvedVersion:   "2.3.3",
+			IntegrityHash:     "sha512-stale-pkg",
+			FirstReleaseDate:  time.Now().Add(-400 * 24 * time.Hour),
+			LatestReleaseDate: time.Now().Add(-30 * 24 * time.Hour),
+			TotalReleases:     12,
+			WeeklyDownloads:   100000,
+			VCSStatus:         model.VCSStatusVerified,
+		},
+	}
+
+	// Normal service still reads the stale cached BLOCK entry.
+	normalSvc := NewVettingService(store, []registry.Adapter{adapter}, nil, heuristics.DefaultEngine(), time.Hour)
+	gotStale, err := normalSvc.VetWithIntegrity(ctx, model.EcosystemNPM, "stale-pkg", "2.3.3", "sha512-stale-pkg")
+	if err != nil {
+		t.Fatalf("normal VetWithIntegrity: %v", err)
+	}
+	if !gotStale.Cached || !gotStale.Blocked || gotStale.TotalScore != 55 {
+		t.Fatalf("expected cached stale BLOCK (55), got cached=%v blocked=%v score=%d", gotStale.Cached, gotStale.Blocked, gotStale.TotalScore)
+	}
+
+	// BypassCacheRead skips the stale read and writes through the fresh ALLOW result.
+	freshSvc := NewVettingService(store, []registry.Adapter{adapter}, nil, heuristics.DefaultEngine(), time.Hour).WithBypassCacheRead(true)
+	gotFresh, err := freshSvc.VetWithIntegrity(ctx, model.EcosystemNPM, "stale-pkg", "2.3.3", "sha512-stale-pkg")
+	if err != nil {
+		t.Fatalf("fresh VetWithIntegrity: %v", err)
+	}
+	if gotFresh.Cached || gotFresh.Blocked || gotFresh.TotalScore >= 50 {
+		t.Fatalf("expected fresh non-cached ALLOW, got cached=%v blocked=%v score=%d", gotFresh.Cached, gotFresh.Blocked, gotFresh.TotalScore)
+	}
+
+	// Subsequent normal call must now hit the freshly written-through ALLOW entry.
+	gotAfter, err := normalSvc.VetWithIntegrity(ctx, model.EcosystemNPM, "stale-pkg", "2.3.3", "sha512-stale-pkg")
+	if err != nil {
+		t.Fatalf("post-refresh VetWithIntegrity: %v", err)
+	}
+	if !gotAfter.Cached || gotAfter.Blocked || gotAfter.TotalScore >= 50 {
+		t.Fatalf("expected cached fresh ALLOW after write-through, got cached=%v blocked=%v score=%d", gotAfter.Cached, gotAfter.Blocked, gotAfter.TotalScore)
+	}
+}
