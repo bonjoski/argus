@@ -8,15 +8,57 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"bonjoski/argus/internal/inspector"
 )
+
+const (
+	// MaxRawArchiveBytes caps the compressed archive file read from disk by NeutralizeFile (64 MiB).
+	MaxRawArchiveBytes int64 = 64 * 1024 * 1024
+	// MaxArchiveEntryBytes caps any single decompressed or neutralized tar/zip entry (32 MiB).
+	MaxArchiveEntryBytes int64 = 32 * 1024 * 1024
+	// MaxScriptInspectBytes caps lifecycle script size inspected/neutralized (1 MiB) to avoid regex CPU DoS and comment-prefix expansion.
+	MaxScriptInspectBytes int64 = 1 * 1024 * 1024
+	// MaxArchiveTotalBytes caps cumulative decompressed or neutralized file bytes across an archive (128 MiB).
+	MaxArchiveTotalBytes int64 = 128 * 1024 * 1024
+	// MaxArchiveEntries caps the total number of entries processed in a tar/zip archive.
+	MaxArchiveEntries = 10000
+	// maxTarStreamOverhead caps non-payload tar framing and PAX/GNU metadata overhead (16 MiB).
+	maxTarStreamOverhead int64 = 16 * 1024 * 1024
+)
+
+// ErrArchiveSizeExceeded is returned when archive extraction exceeds per-entry or cumulative limits.
+var ErrArchiveSizeExceeded = errors.New("archive payload exceeds maximum allowed size")
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func readEntryBounded(r io.Reader, limit int64, name string) ([]byte, error) {
+	content, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(content)) > limit {
+		return nil, fmt.Errorf("%w: entry %s exceeds %d bytes", ErrArchiveSizeExceeded, name, limit)
+	}
+	return content, nil
+}
 
 // DefaultLifecycleHooks lists the NPM lifecycle script hooks that are stripped during neutralization.
 var DefaultLifecycleHooks = []string{
@@ -129,7 +171,23 @@ func NeutralizeBytes(data []byte, filename string, opts ...Option) (*NeutralizeR
 
 // NeutralizeFile reads an archive file from srcPath, neutralizes it, and writes the clean archive to dstPath.
 func NeutralizeFile(srcPath, dstPath string, opts ...Option) (*NeutralizeResult, error) {
-	data, err := os.ReadFile(srcPath)
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read source archive %s: %w", srcPath, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat source archive %s: %w", srcPath, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: source archive %s is not a regular file", ErrArchiveSizeExceeded, srcPath)
+	}
+	if fi.Size() > MaxRawArchiveBytes {
+		return nil, fmt.Errorf("%w: source archive %s exceeds %d bytes", ErrArchiveSizeExceeded, srcPath, MaxRawArchiveBytes)
+	}
+	data, err := readEntryBounded(f, MaxRawArchiveBytes, srcPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read source archive %s: %w", srcPath, err)
 	}
@@ -155,23 +213,30 @@ func neutralizeTarGz(data []byte, opt *Options) (*NeutralizeResult, error) {
 	gzr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		// Try uncompressed tar fallback
-		return neutralizeTarReader(tar.NewReader(bytes.NewReader(data)), opt, false)
+		return neutralizeTarReader(bytes.NewReader(data), opt, false)
 	}
 	defer gzr.Close()
 
-	return neutralizeTarReader(tar.NewReader(gzr), opt, true)
+	return neutralizeTarReader(gzr, opt, true)
 }
 
-func neutralizeTarReader(tr *tar.Reader, opt *Options, compressGzip bool) (*NeutralizeResult, error) {
+func neutralizeTarReader(r io.Reader, opt *Options, compressGzip bool) (*NeutralizeResult, error) {
 	result := &NeutralizeResult{
 		StrippedHooks:    make([]StrippedHook, 0),
 		RemovedFiles:     make([]string, 0),
 		NeutralizedFiles: make([]string, 0),
 	}
 
+	const maxStreamBytes = MaxArchiveTotalBytes + maxTarStreamOverhead
+	cr := &countingReader{r: r}
+	tr := tar.NewReader(io.LimitReader(cr, maxStreamBytes+1))
+
 	var buf bytes.Buffer
 	var tw *tar.Writer
 	var gw *gzip.Writer
+	var totalBytes int64
+	var outputBytes int64
+	var entryCount int
 
 	if compressGzip {
 		gw = gzip.NewWriter(&buf)
@@ -182,22 +247,41 @@ func neutralizeTarReader(tr *tar.Reader, opt *Options, compressGzip bool) (*Neut
 
 	for {
 		header, err := tr.Next()
+		if cr.n > maxStreamBytes || cr.n-totalBytes > maxTarStreamOverhead {
+			return nil, fmt.Errorf("%w: decompressed tar stream metadata/size exceeds allowed bounds", ErrArchiveSizeExceeded)
+		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("error reading tar archive: %w", err)
 		}
+		entryCount++
+		if entryCount > MaxArchiveEntries {
+			return nil, fmt.Errorf("%w: tar archive exceeds %d entries", ErrArchiveSizeExceeded, MaxArchiveEntries)
+		}
 
-		cleanPath := strings.ToLower(filepath.ToSlash(header.Name))
-		baseName := filepath.Base(cleanPath)
+		cleanPath := strings.ToLower(strings.ReplaceAll(header.Name, "\\", "/"))
+		baseName := path.Base(cleanPath)
 
 		// Check if regular file
 		if header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA {
-			content, err := io.ReadAll(tr)
+			remaining := MaxArchiveTotalBytes - totalBytes
+			entryLimit := MaxArchiveEntryBytes
+			if remaining < entryLimit {
+				entryLimit = remaining
+			}
+			if header.Size < 0 || header.Size > entryLimit {
+				return nil, fmt.Errorf("%w: tar entry %s declares %d bytes (limit %d)", ErrArchiveSizeExceeded, header.Name, header.Size, entryLimit)
+			}
+			content, err := readEntryBounded(tr, entryLimit, header.Name)
+			if cr.n > maxStreamBytes {
+				return nil, fmt.Errorf("%w: decompressed tar stream exceeds %d bytes", ErrArchiveSizeExceeded, maxStreamBytes)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("failed to read tar entry %s: %w", header.Name, err)
 			}
+			totalBytes += int64(len(content))
 
 			// 1. Process package.json
 			if baseName == "package.json" {
@@ -214,7 +298,10 @@ func neutralizeTarReader(tr *tar.Reader, opt *Options, compressGzip bool) (*Neut
 			} else if isLifecycleScriptFile(baseName) || isPythonSetupScript(baseName) {
 				// Script files (setup.py, install.js, postinstall.js, *.sh)
 				if opt.InspectAST {
-					neutralizedContent, modified := neutralizeScriptContent(content, header.Name)
+					neutralizedContent, modified, nErr := neutralizeScriptContent(content, header.Name, MaxScriptInspectBytes)
+					if nErr != nil {
+						return nil, nErr
+					}
 					if modified {
 						result.NeutralizedFiles = append(result.NeutralizedFiles, header.Name)
 						content = neutralizedContent
@@ -222,6 +309,11 @@ func neutralizeTarReader(tr *tar.Reader, opt *Options, compressGzip bool) (*Neut
 					}
 				}
 			}
+
+			if int64(len(content)) > MaxArchiveEntryBytes || outputBytes+int64(len(content)) > MaxArchiveTotalBytes {
+				return nil, fmt.Errorf("%w: neutralized tar entry %s exceeds output size limits", ErrArchiveSizeExceeded, header.Name)
+			}
+			outputBytes += int64(len(content))
 
 			if err := tw.WriteHeader(header); err != nil {
 				return nil, fmt.Errorf("failed to write tar header for %s: %w", header.Name, err)
@@ -264,10 +356,17 @@ func neutralizeZip(data []byte, opt *Options) (*NeutralizeResult, error) {
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
+	var totalBytes int64
+	var outputBytes int64
+	var entryCount int
 
 	for _, file := range zr.File {
-		cleanPath := strings.ToLower(filepath.ToSlash(file.Name))
-		baseName := filepath.Base(cleanPath)
+		entryCount++
+		if entryCount > MaxArchiveEntries {
+			return nil, fmt.Errorf("%w: zip archive exceeds %d entries", ErrArchiveSizeExceeded, MaxArchiveEntries)
+		}
+		cleanPath := strings.ToLower(strings.ReplaceAll(file.Name, "\\", "/"))
+		baseName := path.Base(cleanPath)
 
 		if file.FileInfo().IsDir() {
 			header := &zip.FileHeader{
@@ -282,15 +381,25 @@ func neutralizeZip(data []byte, opt *Options) (*NeutralizeResult, error) {
 			continue
 		}
 
+		remaining := MaxArchiveTotalBytes - totalBytes
+		entryLimit := MaxArchiveEntryBytes
+		if remaining < entryLimit {
+			entryLimit = remaining
+		}
+		if file.UncompressedSize64 > uint64(entryLimit) {
+			return nil, fmt.Errorf("%w: zip entry %s declares %d bytes (limit %d)", ErrArchiveSizeExceeded, file.Name, file.UncompressedSize64, entryLimit)
+		}
+
 		rc, err := file.Open()
 		if err != nil {
 			return nil, fmt.Errorf("failed to open zip file entry %s: %w", file.Name, err)
 		}
-		content, err := io.ReadAll(rc)
-		rc.Close()
+		content, err := readEntryBounded(rc, entryLimit, file.Name)
+		_ = rc.Close()
 		if err != nil {
 			return nil, fmt.Errorf("failed to read zip file entry %s: %w", file.Name, err)
 		}
+		totalBytes += int64(len(content))
 
 		// Process package.json or python setup scripts
 		if baseName == "package.json" {
@@ -304,13 +413,21 @@ func neutralizeZip(data []byte, opt *Options) (*NeutralizeResult, error) {
 			continue
 		} else if isLifecycleScriptFile(baseName) || isPythonSetupScript(baseName) {
 			if opt.InspectAST {
-				neutralizedContent, modified := neutralizeScriptContent(content, file.Name)
+				neutralizedContent, modified, nErr := neutralizeScriptContent(content, file.Name, MaxScriptInspectBytes)
+				if nErr != nil {
+					return nil, nErr
+				}
 				if modified {
 					result.NeutralizedFiles = append(result.NeutralizedFiles, file.Name)
 					content = neutralizedContent
 				}
 			}
 		}
+
+		if int64(len(content)) > MaxArchiveEntryBytes || outputBytes+int64(len(content)) > MaxArchiveTotalBytes {
+			return nil, fmt.Errorf("%w: neutralized zip entry %s exceeds output size limits", ErrArchiveSizeExceeded, file.Name)
+		}
+		outputBytes += int64(len(content))
 
 		header := &zip.FileHeader{
 			Name:     file.Name,
@@ -378,7 +495,7 @@ func neutralizePackageJSON(raw []byte, filename string, hooksToStrip []string) (
 
 	pkg["scripts"] = scripts
 
-	out, err := json.MarshalIndent(pkg, "", "  ")
+	out, err := json.Marshal(pkg)
 	if err != nil {
 		return raw, nil
 	}
@@ -388,15 +505,18 @@ func neutralizePackageJSON(raw []byte, filename string, hooksToStrip []string) (
 
 var dangerousExecutionRegex = regexp.MustCompile(`(?i)(?:child_process|execSync|spawnSync|\bos\.system\b|subprocess\.(?:Popen|run|call|check_output)|Runtime\.getRuntime\(\)\.exec|curl\s+-[sS]|wget\s+-q|nc\s+-[elp]|/dev/tcp/|eval\s*\(|Function\s*\([^)]*\)\s*\(|exec\s*\(\s*(?:base64|b64decode|codecs\.decode)|String\.fromCharCode|Buffer\.from\([^)]*['"]hex['"]\)|__import__\s*\(\s*['"]os['"]\))`)
 
-// neutralizeScriptContent comments out lines that contain dangerous execution hooks.
-func neutralizeScriptContent(content []byte, filename string) ([]byte, bool) {
+// neutralizeScriptContent comments out lines that contain dangerous execution hooks, enforcing maxOutBytes.
+func neutralizeScriptContent(content []byte, filename string, maxOutBytes int64) ([]byte, bool, error) {
+	if maxOutBytes > 0 && int64(len(content)) > maxOutBytes {
+		return nil, false, fmt.Errorf("%w: script %s exceeds %d byte inspection limit", ErrArchiveSizeExceeded, filename, maxOutBytes)
+	}
 	text := string(content)
 	lines := strings.Split(text, "\n")
 	modified := false
 
 	findings := inspector.InspectScriptContent(text, filename)
 	if len(findings) == 0 {
-		return content, false
+		return content, false, nil
 	}
 
 	dangerLines := make(map[int]bool)
@@ -404,6 +524,7 @@ func neutralizeScriptContent(content []byte, filename string) ([]byte, bool) {
 		dangerLines[f.Line] = true
 	}
 
+	outSize := int64(len(content))
 	for i, line := range lines {
 		lineNum := i + 1
 		trimmed := strings.TrimSpace(line)
@@ -413,17 +534,22 @@ func neutralizeScriptContent(content []byte, filename string) ([]byte, bool) {
 				if strings.HasSuffix(strings.ToLower(filename), ".py") || strings.HasSuffix(strings.ToLower(filename), ".sh") || strings.HasSuffix(strings.ToLower(filename), ".bash") || strings.HasSuffix(strings.ToLower(filename), ".rb") {
 					commentPrefix = "#"
 				}
-				lines[i] = fmt.Sprintf("%s [argus-neutralized] %s", commentPrefix, line)
+				prefix := commentPrefix + " [argus-neutralized] "
+				outSize += int64(len(prefix))
+				if maxOutBytes > 0 && outSize > maxOutBytes {
+					return nil, false, fmt.Errorf("%w: neutralized script %s exceeds %d bytes", ErrArchiveSizeExceeded, filename, maxOutBytes)
+				}
+				lines[i] = prefix + line
 				modified = true
 			}
 		}
 	}
 
 	if !modified {
-		return content, false
+		return content, false, nil
 	}
 
-	return []byte(strings.Join(lines, "\n")), true
+	return []byte(strings.Join(lines, "\n")), true, nil
 }
 
 func isSuspiciousBinary(baseName string, content []byte) bool {
