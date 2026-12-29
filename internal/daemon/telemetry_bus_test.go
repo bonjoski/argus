@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -129,5 +130,117 @@ func TestTelemetryBus_CriticalEventPriority(t *testing.T) {
 	_, _, kills, _ := bus.Stats()
 	if kills != 1 {
 		t.Fatalf("expected killswitch to be triggered once for critical event, got %d", kills)
+	}
+}
+
+func TestTelemetryBus_ConcurrentCriticalFloodNoDeadlock(t *testing.T) {
+	bus := NewTelemetryBus(TelemetryBusOptions{
+		Capacity: 2,
+	})
+	defer func() { _ = bus.Close() }()
+
+	const producers = 16
+	const perProducer = 100
+	var wg sync.WaitGroup
+	wg.Add(producers)
+	closeTrigger := make(chan struct{})
+	for p := 0; p < producers; p++ {
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < perProducer; i++ {
+				if id == 0 && i == perProducer/2 {
+					close(closeTrigger)
+				}
+				sev := SeverityInfo
+				if (id+i)%3 == 0 {
+					sev = SeverityCritical
+				}
+				err := bus.Ingest(&AuditEvent{
+					TraceID:   "flood",
+					EventType: "concurrent.test",
+					Severity:  sev,
+				})
+				if err != nil && !strings.Contains(err.Error(), "closed") {
+					t.Errorf("unexpected Ingest error: %v", err)
+				}
+			}
+		}(p)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		<-closeTrigger
+		_ = bus.Close()
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock detected during concurrent critical-event flood and Close")
+	}
+
+	ingested, _, _, _ := bus.Stats()
+	if ingested == 0 {
+		t.Fatal("expected at least some events ingested before Close")
+	}
+}
+
+func TestTelemetryBus_IngestAfterCloseNoSideEffects(t *testing.T) {
+	bus := NewTelemetryBus(TelemetryBusOptions{Capacity: 2})
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	if err := bus.Killswitch().RegisterAgentPID(cmd.Process.Pid); err != nil {
+		t.Fatalf("register PID: %v", err)
+	}
+	if err := bus.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if err := bus.Ingest(&AuditEvent{TraceID: "post-info", EventType: "info", Severity: SeverityInfo}); err == nil {
+		t.Fatal("expected closed error for info event")
+	}
+	if err := bus.Ingest(&AuditEvent{TraceID: "post-crit", EventType: "crit", Severity: SeverityCritical, TargetPID: cmd.Process.Pid}); err == nil {
+		t.Fatal("expected closed error for critical event")
+	}
+	ingested, _, kills, _ := bus.Stats()
+	if ingested != 0 || kills != 0 {
+		t.Fatalf("expected zero side effects after Close, got ingested=%d kills=%d", ingested, kills)
+	}
+}
+
+func TestTelemetryBus_CriticalDoesNotEvictCriticalBeforeInfo(t *testing.T) {
+	sinkPath := filepath.Join(t.TempDir(), "crit.log")
+	bus := NewTelemetryBus(TelemetryBusOptions{Capacity: 2, LogSinkPath: sinkPath})
+
+	if err := bus.Ingest(&AuditEvent{TraceID: "crit-1", EventType: "alert", Severity: SeverityCritical}); err != nil {
+		t.Fatalf("Ingest crit-1: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		if err := bus.Ingest(&AuditEvent{TraceID: "info-flood", EventType: "log", Severity: SeverityInfo}); err != nil {
+			t.Fatalf("Ingest info: %v", err)
+		}
+	}
+	if err := bus.Ingest(&AuditEvent{TraceID: "crit-2", EventType: "alert", Severity: SeverityCritical}); err != nil {
+		t.Fatalf("Ingest crit-2: %v", err)
+	}
+	if err := bus.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	data, err := os.ReadFile(sinkPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "crit-1") || !strings.Contains(content, "crit-2") {
+		t.Fatalf("expected both crit-1 and crit-2 retained despite info flood, got: %s", content)
 	}
 }

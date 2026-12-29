@@ -20,12 +20,13 @@ type TelemetryBusOptions struct {
 	FlushInterval time.Duration
 }
 
-// TelemetryBus provides non-blocking, lock-free ingestion for high-throughput
+// TelemetryBus provides mutex-guarded non-blocking ingestion for high-throughput
 // security and operational telemetry streams from Airlock, Locksmith, and Aegisbox.
 type TelemetryBus struct {
 	mu            sync.Mutex
 	opts          TelemetryBusOptions
 	ch            chan *AuditEvent
+	critCh        chan *AuditEvent
 	killswitch    *KillswitchCoordinator
 	totalIngested atomic.Int64
 	droppedEvents atomic.Int64
@@ -57,6 +58,7 @@ func NewTelemetryBus(opts ...TelemetryBusOptions) *TelemetryBus {
 	bus := &TelemetryBus{
 		opts:       opt,
 		ch:         make(chan *AuditEvent, opt.Capacity),
+		critCh:     make(chan *AuditEvent, opt.Capacity),
 		killswitch: NewKillswitchCoordinator(opt.LocksmithSock),
 		stopCh:     make(chan struct{}),
 		workerDone: make(chan struct{}),
@@ -77,58 +79,96 @@ func NewTelemetryBus(opts ...TelemetryBusOptions) *TelemetryBus {
 	return bus
 }
 
-// Ingest receives an audit event without blocking execution.
-// If the buffer is full, low-severity events are safely dropped with an atomic counter (VAL-04).
-// Critical events trigger immediate killswitch containment and are guaranteed priority.
+// Ingest receives an audit event without blocking execution (mutex-guarded non-blocking enqueue).
+// If the standard buffer is full, low-severity events are safely dropped with an atomic counter (VAL-04).
+// Critical events use a dedicated priority channel drained before standard events and trigger immediate
+// killswitch containment only while the bus is open.
 func (b *TelemetryBus) Ingest(event *AuditEvent) error {
 	if event == nil {
 		return errors.New("cannot ingest nil audit event")
 	}
 
-	b.totalIngested.Add(1)
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("telemetry bus is closed")
+	}
+	b.mu.Unlock()
 
-	// Critical severity trigger immediate killswitch intervention
+	// Critical severity triggers immediate killswitch containment outside b.mu.
 	if event.Severity == SeverityCritical {
 		_ = b.killswitch.Intercept(event)
 	}
 
-	// Non-blocking ring buffer delivery
-	select {
-	case b.ch <- event:
-		return nil
-	default:
-		// Ring buffer full
-		if event.Severity == SeverityCritical {
-			// For critical events, pop an older event to make room
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("telemetry bus is closed")
+	}
+	b.totalIngested.Add(1)
+
+	if event.Severity == SeverityCritical {
+		select {
+		case b.critCh <- event:
+		default:
+			// Critical ring full: evict oldest critical event atomically under b.mu.
 			select {
-			case <-b.ch:
+			case <-b.critCh:
 				b.droppedEvents.Add(1)
 			default:
 			}
-			b.ch <- event
-			return nil
+			select {
+			case b.critCh <- event:
+			default:
+				b.droppedEvents.Add(1)
+			}
 		}
-		// For Info / Warn events: drop gracefully to prevent backpressure deadlock
-		b.droppedEvents.Add(1)
+		b.mu.Unlock()
 		return nil
 	}
+
+	select {
+	case b.ch <- event:
+	default:
+		// For Info / Warn events: drop gracefully to prevent backpressure deadlock.
+		b.droppedEvents.Add(1)
+	}
+	b.mu.Unlock()
+	return nil
 }
 
 func (b *TelemetryBus) drainWorker() {
 	defer close(b.workerDone)
 
 	for {
+		// Prioritize critical events before standard telemetry or shutdown exit.
+		select {
+		case ev := <-b.critCh:
+			b.writeEvent(ev)
+			continue
+		default:
+		}
+
 		select {
 		case <-b.stopCh:
-			// Drain remaining events
+			// Drain critical events first, then remaining standard events.
 			for {
 				select {
-				case ev := <-b.ch:
+				case ev := <-b.critCh:
 					b.writeEvent(ev)
 				default:
-					return
+					for {
+						select {
+						case ev := <-b.ch:
+							b.writeEvent(ev)
+						default:
+							return
+						}
+					}
 				}
 			}
+		case ev := <-b.critCh:
+			b.writeEvent(ev)
 		case ev := <-b.ch:
 			b.writeEvent(ev)
 		}
