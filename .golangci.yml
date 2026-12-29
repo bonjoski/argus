@@ -1,0 +1,38 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bidichk      # Dangerous Unicode bidi characters (Trojan Source)
+    - bodyclose    # Unclosed HTTP response bodies
+    - contextcheck # Non-inherited context.Context (e.g., context.Background() in libs)
+    - errorlint    # Proper %w wrapping and errors.Is / errors.As usage
+    - gosec        # Security static analysis (G204, G112, G304, etc.)
+    - noctx        # HTTP requests / exec.Command without context.Context
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    govet:
+      enable:
+        - copylocks
+        - shadow
+    gosec:
+      excludes:
+        - G104 # Covered by errcheck
+  exclusions:
+    rules:
+      # Test files may omit contextcheck, gosec, and noctx checks where assertions fail directly.
+      - path: _test\.go$
+        linters:
+          - contextcheck
+          - gosec
+          - noctx
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

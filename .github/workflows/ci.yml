@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # ----------------------------------------------------------------------------
@@ -205,3 +205,61 @@ jobs:
           name: argus-sarif-scan
           path: argus-results.sarif
           retention-days: 14
+
+  lint:
+    name: golangci-lint (v2 ratchet)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Resolve lint revision
+        id: rev
+        if: github.event_name != 'pull_request'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          if [[ "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "${BEFORE_SHA}" HEAD 2>/dev/null; then
+            echo "args=--new-from-rev=${BEFORE_SHA}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF:-}" != "refs/heads/main" ]] && git rev-parse --verify origin/main >/dev/null 2>&1; then
+            BASE="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "args=--new-from-rev=${BASE}" >> "$GITHUB_OUTPUT"
+            else
+              echo "args=" >> "$GITHUB_OUTPUT"
+            fi
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            echo "args=--new-from-rev=HEAD~1" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run golangci-lint (PR new issues)
+        if: github.event_name == 'pull_request'
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          verify: true
+          only-new-issues: true
+
+      - name: Run golangci-lint (push ratchet)
+        if: github.event_name != 'pull_request'
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          verify: true
+          args: ${{ steps.rev.outputs.args }}
