@@ -15,24 +15,47 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/internal/service"
 )
 
-// MaxDaemonFrameBytes bounds individual IPC JSON line payloads to 1 MiB to prevent OOM DoS.
-const MaxDaemonFrameBytes = 1 << 20
+const (
+	// MaxDaemonFrameBytes bounds individual IPC JSON line payloads to 1 MiB to prevent OOM DoS.
+	MaxDaemonFrameBytes = 1 << 20
+	// DefaultMaxConns caps concurrent IPC connections accepted by the daemon.
+	DefaultMaxConns = 64
+	// DefaultFrameReadTimeout bounds each IPC frame read.
+	DefaultFrameReadTimeout = 15 * time.Second
+	// DefaultFrameWriteTimeout bounds each IPC frame write.
+	DefaultFrameWriteTimeout = 15 * time.Second
+	// DefaultMaxConnLifetime bounds total keepalive duration per IPC connection so permits cycle cleanly.
+	DefaultMaxConnLifetime = 5 * time.Minute
+	// DefaultMaxRequestsPerConn caps IPC requests served on a single keepalive connection.
+	DefaultMaxRequestsPerConn = 1024
+)
 
 // Server represents the resident Argus IPC daemon server.
 type Server struct {
-	socketPath    string
-	pidPath       string
-	service       *service.VettingService
-	telemetryBus  *TelemetryBus
-	listener      net.Listener
-	startTime     time.Time
-	totalRequests atomic.Int64
-	cacheHits     atomic.Int64
-	cacheMisses   atomic.Int64
+	mu                 sync.Mutex
+	closed             bool
+	socketPath         string
+	pidPath            string
+	service            *service.VettingService
+	telemetryBus       *TelemetryBus
+	listener           net.Listener
+	maxConns           int
+	frameReadTimeout   time.Duration
+	frameWriteTimeout  time.Duration
+	maxConnLifetime    time.Duration
+	maxRequestsPerConn int
+	connSem            *semaphore.Weighted
+	startTime          time.Time
+	totalRequests      atomic.Int64
+	cacheHits          atomic.Int64
+	cacheMisses        atomic.Int64
+	rejectedConns      atomic.Int64
 
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
@@ -42,13 +65,71 @@ type Server struct {
 // NewServer initializes a new resident daemon server.
 func NewServer(socketPath, pidPath string, vettingService *service.VettingService) *Server {
 	return &Server{
-		socketPath:   socketPath,
-		pidPath:      pidPath,
-		service:      vettingService,
-		telemetryBus: NewTelemetryBus(),
-		startTime:    time.Now(),
-		shutdownCh:   make(chan struct{}),
+		socketPath:         socketPath,
+		pidPath:            pidPath,
+		service:            vettingService,
+		telemetryBus:       NewTelemetryBus(),
+		maxConns:           DefaultMaxConns,
+		frameReadTimeout:   DefaultFrameReadTimeout,
+		frameWriteTimeout:  DefaultFrameWriteTimeout,
+		maxConnLifetime:    DefaultMaxConnLifetime,
+		maxRequestsPerConn: DefaultMaxRequestsPerConn,
+		connSem:            semaphore.NewWeighted(DefaultMaxConns),
+		startTime:          time.Now(),
+		shutdownCh:         make(chan struct{}),
 	}
+}
+
+// WithMaxConns overrides the maximum concurrent IPC connection cap prior to Start.
+func (s *Server) WithMaxConns(maxConns int) *Server {
+	if maxConns <= 0 {
+		return s
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxConns = maxConns
+	s.connSem = semaphore.NewWeighted(int64(maxConns))
+	return s
+}
+
+// WithFrameTimeouts overrides per-frame read and write deadlines prior to Start.
+func (s *Server) WithFrameTimeouts(readTimeout, writeTimeout time.Duration) *Server {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if readTimeout > 0 {
+		s.frameReadTimeout = readTimeout
+	}
+	if writeTimeout > 0 {
+		s.frameWriteTimeout = writeTimeout
+	}
+	return s
+}
+
+// WithMaxConnLifetime overrides the maximum total lifetime of a single IPC connection prior to Start.
+func (s *Server) WithMaxConnLifetime(lifetime time.Duration) *Server {
+	if lifetime <= 0 {
+		return s
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxConnLifetime = lifetime
+	return s
+}
+
+// WithMaxRequestsPerConn overrides the maximum requests served per keepalive IPC connection prior to Start.
+func (s *Server) WithMaxRequestsPerConn(maxRequests int) *Server {
+	if maxRequests <= 0 {
+		return s
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxRequestsPerConn = maxRequests
+	return s
+}
+
+// RejectedConns returns the number of connections shed at the concurrency cap.
+func (s *Server) RejectedConns() int64 {
+	return s.rejectedConns.Load()
 }
 
 // Start begins listening on the Unix domain socket and serving connections.
@@ -86,7 +167,38 @@ func (s *Server) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to listen on unix socket %s: %w", s.socketPath, err)
 	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = l.Close()
+		return nil
+	}
 	s.listener = l
+	if s.connSem == nil {
+		mc := s.maxConns
+		if mc <= 0 {
+			mc = DefaultMaxConns
+		}
+		s.connSem = semaphore.NewWeighted(int64(mc))
+	}
+	sem := s.connSem
+	readTimeout := s.frameReadTimeout
+	writeTimeout := s.frameWriteTimeout
+	maxConnLifetime := s.maxConnLifetime
+	maxReqsPerConn := s.maxRequestsPerConn
+	s.mu.Unlock()
+	if readTimeout <= 0 {
+		readTimeout = DefaultFrameReadTimeout
+	}
+	if writeTimeout <= 0 {
+		writeTimeout = DefaultFrameWriteTimeout
+	}
+	if maxConnLifetime <= 0 {
+		maxConnLifetime = DefaultMaxConnLifetime
+	}
+	if maxReqsPerConn <= 0 {
+		maxReqsPerConn = DefaultMaxRequestsPerConn
+	}
 
 	// Enforce 0600 permissions so only owner user can access the socket
 	if err := os.Chmod(s.socketPath, 0600); err != nil {
@@ -119,32 +231,50 @@ func (s *Server) Start(ctx context.Context) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
 			select {
 			case <-s.shutdownCh:
 				return nil
 			default:
-				if errors.Is(err, net.ErrClosed) {
-					return nil
-				}
 				return fmt.Errorf("daemon socket accept error: %w", err)
 			}
 		}
 
+		if !sem.TryAcquire(1) {
+			s.rejectedConns.Add(1)
+			_ = conn.Close()
+			continue
+		}
+
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			sem.Release(1)
+			_ = conn.Close()
+			return nil
+		}
 		s.wg.Add(1)
+		s.mu.Unlock()
 		go func(c net.Conn) {
 			defer s.wg.Done()
-			s.handleConnection(c)
+			defer sem.Release(1)
+			s.handleConnection(c, readTimeout, writeTimeout, maxConnLifetime, maxReqsPerConn)
 		}(conn)
 	}
 }
 
-func (s *Server) handleConnection(conn net.Conn) {
+func (s *Server) handleConnection(conn net.Conn, readTimeout, writeTimeout, maxConnLifetime time.Duration, maxReqsPerConn int) {
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 
 	// Authenticate local Unix peer UID via GetsockoptXucred (Darwin) / SO_PEERCRED (Linux)
 	if err := procident.VerifyUnixPeerUID(conn); err != nil {
 		writer := bufio.NewWriter(conn)
+		_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 		_ = s.sendResponse(writer, Response{
 			Success: false,
 			Error:   fmt.Sprintf("unauthorized peer credentials: %v", err),
@@ -156,14 +286,31 @@ func (s *Server) handleConnection(conn net.Conn) {
 	lr, _ := limited.(*io.LimitedReader)
 	reader := bufio.NewReader(limited)
 	writer := bufio.NewWriter(conn)
+	connDeadline := time.Now().Add(maxConnLifetime)
+	reqs := 0
 
 	for {
+		if maxReqsPerConn > 0 && reqs >= maxReqsPerConn {
+			return
+		}
+		remaining := time.Until(connDeadline)
+		if remaining <= 0 {
+			return
+		}
+		frameReadTimeout := readTimeout
+		if remaining < frameReadTimeout {
+			frameReadTimeout = remaining
+		}
+
 		if lr != nil {
 			lr.N = MaxDaemonFrameBytes + 1
 		}
+		// Refresh the per-frame read deadline before every frame, capped by maxConnLifetime.
+		_ = conn.SetReadDeadline(time.Now().Add(frameReadTimeout))
 
 		line, err := reader.ReadBytes('\n')
 		if len(line) > MaxDaemonFrameBytes || (errors.Is(err, io.EOF) && lr != nil && lr.N == 0) {
+			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 			_ = s.sendResponse(writer, Response{
 				Success: false,
 				Error:   fmt.Sprintf("daemon IPC frame exceeds maximum allowed size (%d bytes)", MaxDaemonFrameBytes),
@@ -184,12 +331,15 @@ func (s *Server) handleConnection(conn net.Conn) {
 				Success: false,
 				Error:   fmt.Sprintf("malformed request payload: %v", err),
 			}
+			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 			_ = s.sendResponse(writer, resp)
 			return
 		}
 
 		s.totalRequests.Add(1)
+		reqs++
 		resp := s.processRequest(req)
+		_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if err := s.sendResponse(writer, resp); err != nil {
 			return
 		}
@@ -344,8 +494,13 @@ func (s *Server) Close() error {
 	var closeErr error
 	s.shutdownOnce.Do(func() {
 		close(s.shutdownCh)
-		if s.listener != nil {
-			closeErr = s.listener.Close()
+		s.mu.Lock()
+		s.closed = true
+		ln := s.listener
+		s.listener = nil
+		s.mu.Unlock()
+		if ln != nil {
+			closeErr = ln.Close()
 		}
 
 		// Wait for active connections with a 2-second timeout

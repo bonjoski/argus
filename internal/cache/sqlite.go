@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,93 @@ func DefaultCachePath() (string, error) {
 	return filepath.Join(stateDir, "cache.db"), nil
 }
 
+const (
+	defaultSQLiteMaxOpenConns    = 4
+	defaultSQLiteMaxIdleConns    = 2
+	defaultSQLiteConnMaxLifetime = 30 * time.Minute
+	defaultSQLiteConnMaxIdleTime = 5 * time.Minute
+	sqlitePragmaQuery            = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=wal_autocheckpoint(1000)"
+)
+
+func hasWindowsDrivePrefix(slashed string) bool {
+	if len(slashed) < 2 || slashed[1] != ':' {
+		return false
+	}
+	c := slashed[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func formatSQLiteFileURI(rawPath string, isAbs bool) string {
+	slashed := strings.ReplaceAll(rawPath, "\\", "/")
+	if isAbs || strings.HasPrefix(slashed, "/") || hasWindowsDrivePrefix(slashed) {
+		if !strings.HasPrefix(slashed, "/") {
+			slashed = "/" + slashed
+		}
+		return (&url.URL{
+			Scheme:   "file",
+			Path:     slashed,
+			RawQuery: sqlitePragmaQuery,
+		}).String()
+	}
+	return (&url.URL{
+		Scheme:   "file",
+		OmitHost: true,
+		Path:     slashed,
+		RawQuery: sqlitePragmaQuery,
+	}).String()
+}
+
+func buildSQLiteDSN(dbPath string) string {
+	if dbPath == ":memory:" {
+		return dbPath
+	}
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return formatSQLiteFileURI(dbPath, false)
+	}
+	return formatSQLiteFileURI(absPath, true)
+}
+
+func hardenSQLiteFile(p string, applyChmod bool) error {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to inspect cache file %s: %w", p, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlinked cache file %s", p)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing non-regular cache file %s", p)
+	}
+	if err := procident.VerifyFileOwnerAndNotSymlink(p); err != nil {
+		return fmt.Errorf("unsafe cache file ownership on %s: %w", p, err)
+	}
+	if applyChmod {
+		if chmodErr := os.Chmod(p, 0600); chmodErr != nil {
+			return fmt.Errorf("failed to enforce 0600 permissions on %s: %w", p, chmodErr)
+		}
+	}
+	return nil
+}
+
+func configureSQLitePool(db *sql.DB, isMemory bool) {
+	if isMemory {
+		// In-memory SQLite databases live on a single connection; pooling or recycling drops all tables.
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		db.SetConnMaxLifetime(0)
+		db.SetConnMaxIdleTime(0)
+		return
+	}
+	db.SetMaxOpenConns(defaultSQLiteMaxOpenConns)
+	db.SetMaxIdleConns(defaultSQLiteMaxIdleConns)
+	db.SetConnMaxLifetime(defaultSQLiteConnMaxLifetime)
+	db.SetConnMaxIdleTime(defaultSQLiteConnMaxIdleTime)
+}
+
 // NewSQLiteStore creates or opens the SQLite database at dbPath and initializes schemas.
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	if dbPath != ":memory:" {
@@ -45,44 +133,42 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 				return nil, fmt.Errorf("failed to set 0700 permissions on %s: %w", dir, err)
 			}
 		}
-		if fi, err := os.Lstat(dbPath); err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("refusing to open symlinked cache database %s", dbPath)
-			}
-			if err := procident.VerifyFileOwnerAndNotSymlink(dbPath); err != nil {
-				return nil, fmt.Errorf("unsafe cache database ownership on %s: %w", dbPath, err)
+		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			if err := hardenSQLiteFile(p, false); err != nil {
+				return nil, err
 			}
 		}
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := buildSQLiteDSN(dbPath)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
 	}
+	configureSQLitePool(db, dbPath == ":memory:")
 
-	// Performance Pragmas
-	if _, err := db.Exec(`
-		PRAGMA journal_mode=WAL;
-		PRAGMA synchronous=NORMAL;
-		PRAGMA busy_timeout=5000;
-	`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("failed to set pragmas: %w", err)
+	if dbPath == ":memory:" {
+		// In-memory DSN does not carry _pragma= query parameters; apply pragmas on the pinned conn.
+		if _, err := db.ExecContext(context.Background(), `
+			PRAGMA busy_timeout=5000;
+			PRAGMA foreign_keys=ON;
+		`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("failed to set pragmas: %w", err)
+		}
 	}
 
 	s := &SQLiteStore{db: db, dbPath: dbPath}
 	if err := s.initSchema(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("failed to initialize schema: %w", err)
 	}
 
 	if dbPath != ":memory:" {
 		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-			if _, statErr := os.Lstat(p); statErr == nil {
-				if chmodErr := os.Chmod(p, 0600); chmodErr != nil {
-					db.Close()
-					return nil, fmt.Errorf("failed to enforce 0600 permissions on %s: %w", p, chmodErr)
-				}
+			if err := hardenSQLiteFile(p, true); err != nil {
+				_ = db.Close()
+				return nil, err
 			}
 		}
 	}
