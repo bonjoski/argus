@@ -3,10 +3,12 @@ module bonjoski/argus
 go 1.27.5
 
 require (
+	github.com/bonjoski/kit v0.1.2
+	github.com/bonjoski/kit/uds v0.1.0
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/mattn/go-isatty v0.0.24
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/time v0.16.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.63.0

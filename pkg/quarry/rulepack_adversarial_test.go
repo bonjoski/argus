@@ -564,6 +564,42 @@ func TestRulePackConcurrentN8Race(t *testing.T) {
 	}
 }
 
+func TestConcurrentInstallRulePackFromTarGz_N8(t *testing.T) {
+	stateDir := t.TempDir()
+	priv, pub := generateTestMLDSA87KeyPair(t)
+	rulesDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rulesDir, "r1.yaml"), []byte(sampleValidRuleYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tars := make([]string, 8)
+	for i := range tars {
+		p := filepath.Join(t.TempDir(), fmt.Sprintf("pack-%d.tar.gz", i))
+		ver := fmt.Sprintf("2026.12.29.%d", i+1)
+		if _, err := BuildRulePackTarGz(rulesDir, ver, "0.12.12", p, priv); err != nil {
+			t.Fatal(err)
+		}
+		tars[i] = p
+	}
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if _, err := InstallRulePackFromTarGz(stateDir, tars[idx], []*mldsa.PublicKey{pub}, "2026.12.27.1", false); err != nil {
+				if !strings.Contains(err.Error(), "rollback rejected") {
+					errCh <- err
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent N=8 rulepack install error: %v", err)
+	}
+}
+
 func FuzzVerifyRulePackManifest(f *testing.F) {
 	f.Add(rules.EmbeddedRulePackManifest)
 	f.Add([]byte(`{}`))

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -903,6 +904,13 @@ func validateReceiptDirNoSymlink(receiptDir string) error {
 		}
 	}
 	return nil
+}
+
+func isOSSystemSymlink(p string) bool {
+	if runtime.GOOS == "darwin" {
+		return p == "/var" || p == "/tmp" || p == "/etc"
+	}
+	return false
 }
 
 func extractCommandPackages(rawCmd string) (model.Ecosystem, []string, error) {

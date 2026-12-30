@@ -745,3 +745,14 @@ func TestArgusMCP_ConcurrentN8ReceiptsNoRace(t *testing.T) {
 		}
 	}
 }
+
+func TestAdversarial_EnsureSafeReceiptDirRejectsForeignDirBeforeChmod(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("foreign UID test requires non-root")
+	}
+	// Root directory '/' is owned by uid 0 (foreign to non-root test user).
+	// EnsureConfinedDir0700 must reject foreign ownership via IsOwnedByCurrentUser before chmod.
+	if err := ensureSafeReceiptDir("/usr"); err == nil {
+		t.Fatal("expected ensureSafeReceiptDir(/usr) to reject foreign-owned directory")
+	}
+}

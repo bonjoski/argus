@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,13 +15,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/internal/version"
+	kitdsse "github.com/bonjoski/kit/dsse"
+	kitfsconfine "github.com/bonjoski/kit/fsconfine"
+	kitintegrity "github.com/bonjoski/kit/integrity"
 )
 
 // BLPR-v1 (Bonjoski Local Provenance Receipt v1) DSSE / in-toto Statement v1 constants.
@@ -106,14 +107,9 @@ var (
 	gitSHARe      = regexp.MustCompile(`^[a-f0-9]{7,64}$`)
 )
 
-// PAE computes the DSSE Pre-Authentication Encoding per DSSE v1 specification:
-// "DSSEv1 " + len(type) + " " + type + " " + len(body) + " " + body
+// PAE computes the DSSE Pre-Authentication Encoding via github.com/bonjoski/kit/dsse.
 func PAE(payloadType string, payload []byte) []byte {
-	prefix := fmt.Sprintf("DSSEv1 %d %s %d ", len(payloadType), payloadType, len(payload))
-	out := make([]byte, 0, len(prefix)+len(payload))
-	out = append(out, prefix...)
-	out = append(out, payload...)
-	return out
+	return kitdsse.ComputePAE(payloadType, payload)
 }
 
 const (
@@ -492,17 +488,25 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 	if err != nil {
 		return nil, fmt.Errorf("open receipt root %s: %w", params.ReceiptDir, err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 
-	// Re-verify receiptDir is still not a symlink after opening root (defense-in-depth).
-	if err := verifyDirNotSymlinkAndOwned(params.ReceiptDir); err != nil {
-		return nil, err
+	// Verify the opened directory fd itself is a real directory owned by the current effective UID (defeats rename swap).
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("open receipt root dir handle: %w", err)
+	}
+	dirFI, err := dirFile.Stat()
+	_ = dirFile.Close()
+	if err != nil {
+		return nil, fmt.Errorf("stat receipt root dir handle: %w", err)
+	}
+	if !dirFI.IsDir() || !procident.IsOwnedByCurrentUser(dirFI) {
+		return nil, fmt.Errorf("unsafe receipt directory %s: invalid type or foreign owner", params.ReceiptDir)
 	}
 
 	finalName := fmt.Sprintf("%d-argus-%s.dsse.json", now.UnixMilli(), strings.TrimPrefix(receiptID, "rcpt_"))
 	tmpName := fmt.Sprintf(".tmp-%s-%d.json", receiptID, now.UnixNano())
-
-	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|openNoFollowFlag, 0o600)
+	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("create temp receipt file: %w", err)
 	}
@@ -510,6 +514,10 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 		if _, werr := f.Write(envBytes); werr != nil {
 			_ = f.Close()
 			return werr
+		}
+		if cerr := f.Chmod(0o600); cerr != nil {
+			_ = f.Close()
+			return cerr
 		}
 		if serr := f.Sync(); serr != nil {
 			_ = f.Close()
@@ -521,7 +529,6 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 		_ = root.Remove(tmpName)
 		return nil, fmt.Errorf("write temp receipt file: %w", writeErr)
 	}
-
 	if err := root.Rename(tmpName, finalName); err != nil {
 		_ = root.Remove(tmpName)
 		return nil, fmt.Errorf("atomic rename receipt file: %w", err)
@@ -544,72 +551,10 @@ func ensureSafeReceiptDir(receiptDir string) error {
 	if strings.ContainsRune(clean, 0) {
 		return errors.New("refusing NUL byte in receipt directory path")
 	}
-
-	absDir, err := filepath.Abs(clean)
-	if err != nil {
-		return fmt.Errorf("resolve receipt directory: %w", err)
+	if _, err := kitfsconfine.EnsureConfinedDir0700(clean, procident.IsOwnedByCurrentUser); err != nil {
+		return fmt.Errorf("ensure confined receipt directory %s: %w", clean, err)
 	}
-
-	// Walk every path component from root to absDir, rejecting symlinks (except macOS /var, /tmp, /etc).
-	parts := strings.Split(strings.TrimPrefix(absDir, string(filepath.Separator)), string(filepath.Separator))
-	curr := string(filepath.Separator)
-	var missingFrom int = -1
-
-	for i, part := range parts {
-		if part == "" {
-			continue
-		}
-		curr = filepath.Join(curr, part)
-		if isOSSystemSymlink(curr) {
-			continue
-		}
-		fi, err := os.Lstat(curr)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				missingFrom = i
-				break
-			}
-			return fmt.Errorf("stat receipt path component %s: %w", curr, err)
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink in receipt directory path: %s", curr)
-		}
-		if !fi.IsDir() {
-			return fmt.Errorf("receipt path component is not a directory: %s", curr)
-		}
-	}
-
-	if missingFrom >= 0 {
-		// Create remaining directory components one by one inside os.OpenRoot of the deepest existing ancestor.
-		base := string(filepath.Separator)
-		for i := 0; i < missingFrom; i++ {
-			if parts[i] != "" {
-				base = filepath.Join(base, parts[i])
-			}
-		}
-		parentRoot, err := os.OpenRoot(base)
-		if err != nil {
-			return fmt.Errorf("open receipt ancestor root %s: %w", base, err)
-		}
-		defer parentRoot.Close()
-
-		rel := ""
-		for i := missingFrom; i < len(parts); i++ {
-			if parts[i] == "" {
-				continue
-			}
-			if rel == "" {
-				rel = parts[i]
-			} else {
-				rel = filepath.Join(rel, parts[i])
-			}
-			if err := parentRoot.Mkdir(rel, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-				return fmt.Errorf("create receipt directory component %s: %w", rel, err)
-			}
-		}
-	}
-
-	return verifyDirNotSymlinkAndOwned(absDir)
+	return verifyDirNotSymlinkAndOwned(clean)
 }
 
 func verifyDirNotSymlinkAndOwned(dir string) error {
@@ -627,13 +572,6 @@ func verifyDirNotSymlinkAndOwned(dir string) error {
 		return fmt.Errorf("unsafe receipt directory %s: %w", dir, err)
 	}
 	return nil
-}
-
-func isOSSystemSymlink(p string) bool {
-	if runtime.GOOS == "darwin" {
-		return p == "/var" || p == "/tmp" || p == "/etc"
-	}
-	return false
 }
 
 // detectWorktreeHeadSHA reads .git/HEAD inside workspace via os.OpenRoot (zero subprocess hop tax).
@@ -682,6 +620,5 @@ func generatePrefixedID(prefix string) string {
 }
 
 func sha512Hex(data []byte) string {
-	sum := sha512.Sum512(data)
-	return hex.EncodeToString(sum[:])
+	return kitintegrity.HashBytes(data).SHA512
 }

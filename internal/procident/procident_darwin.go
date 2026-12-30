@@ -4,54 +4,11 @@ package procident
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
-
-const darwinXucredVersion = 0
-
-// VerifyUnixPeerUID verifies via kernel LOCAL_PEERCRED that the peer on a Unix
-// domain socket matches the current effective user ID.
-func VerifyUnixPeerUID(conn net.Conn) error {
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		return fmt.Errorf("expected *net.UnixConn, got %T", conn)
-	}
-	rawConn, err := uc.SyscallConn()
-	if err != nil {
-		return fmt.Errorf("failed to obtain raw conn for peer cred check: %w", err)
-	}
-
-	var peerUID uint32
-	var credErr error
-	ctrlErr := rawConn.Control(func(fd uintptr) {
-		cred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
-		if err != nil {
-			credErr = fmt.Errorf("GetsockoptXucred failed: %w", err)
-			return
-		}
-		if cred.Version != darwinXucredVersion {
-			credErr = fmt.Errorf("unexpected xucred version %d", cred.Version)
-			return
-		}
-		peerUID = cred.Uid
-	})
-	if ctrlErr != nil {
-		return fmt.Errorf("rawConn.Control failed: %w", ctrlErr)
-	}
-	if credErr != nil {
-		return credErr
-	}
-
-	expectedUID := uint32(os.Geteuid())
-	if peerUID != expectedUID {
-		return fmt.Errorf("unauthorized peer UID %d (expected %d)", peerUID, expectedUID)
-	}
-	return nil
-}
 
 // GetProcessStartTimeNs queries the Darwin kernel for a process's creation
 // timestamp in nanoseconds via SysctlKinfoProc, avoiding subprocess Hop Tax and

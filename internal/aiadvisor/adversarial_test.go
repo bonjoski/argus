@@ -213,3 +213,43 @@ func TestAdversarial_OpenAIWirePayloadHasZeroSecretLeakage(t *testing.T) {
 		t.Fatalf("expected redacted placeholder in wire body: %s", capturedBody)
 	}
 }
+
+func TestAdversarial_UnquotedKeyAssignmentRoundTrip(t *testing.T) {
+	redactor := NewRedactor(DefaultRedactorConfig())
+
+	raw := "api_key = my_super_unquoted_secret_123"
+	redacted, tm, err := redactor.Redact(raw)
+	if err != nil {
+		t.Fatalf("Redact failed: %v", err)
+	}
+	defer tm.Zeroize()
+	if strings.Contains(redacted, "my_super_unquoted_secret_123") {
+		t.Fatalf("unquoted secret leaked: %q", redacted)
+	}
+	if wErr := redactor.FailClosedWireGuard([]byte(redacted)); wErr != nil {
+		t.Fatalf("FailClosedWireGuard rejected valid redacted unquoted assignment %q: %v", redacted, wErr)
+	}
+	if restored := redactor.Restore(redacted, tm); restored != raw {
+		t.Fatalf("Restore mismatch: got %q, want %q", restored, raw)
+	}
+
+	// Idempotent re-redaction must keep existing [SECRET_REF_...] intact.
+	reredacted, tm2, rErr := redactor.Redact(redacted)
+	if rErr != nil {
+		t.Fatal(rErr)
+	}
+	defer tm2.Zeroize()
+	if reredacted != redacted {
+		t.Fatalf("re-Redact corrupted placeholder: got %q, want %q", reredacted, redacted)
+	}
+
+	// Spoofed/glued unquoted assignment must still fail closed.
+	for _, spoofed := range []string{
+		"api_key = [SECRET_REF_fake]leaked_secret_value",
+		"api_key = [SECRET_REF_0123456789abcdef]password123",
+	} {
+		if gErr := redactor.FailClosedWireGuard([]byte(spoofed)); !errors.Is(gErr, ErrSecretLeakageDetected) {
+			t.Fatalf("expected ErrSecretLeakageDetected for spoofed unquoted assignment %q, got: %v", spoofed, gErr)
+		}
+	}
+}

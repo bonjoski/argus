@@ -4,50 +4,11 @@ package procident
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
-
-// VerifyUnixPeerUID verifies via kernel SO_PEERCRED that the peer on a Unix
-// domain socket matches the current effective user ID.
-func VerifyUnixPeerUID(conn net.Conn) error {
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		return fmt.Errorf("expected *net.UnixConn, got %T", conn)
-	}
-	rawConn, err := uc.SyscallConn()
-	if err != nil {
-		return fmt.Errorf("failed to obtain raw conn for peer cred check: %w", err)
-	}
-
-	var peerUID uint32
-	var credErr error
-	ctrlErr := rawConn.Control(func(fd uintptr) {
-		cred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		if err != nil {
-			credErr = fmt.Errorf("GetsockoptUcred failed: %w", err)
-			return
-		}
-		peerUID = cred.Uid
-	})
-	if ctrlErr != nil {
-		return fmt.Errorf("rawConn.Control failed: %w", ctrlErr)
-	}
-	if credErr != nil {
-		return credErr
-	}
-
-	expectedUID := uint32(os.Geteuid())
-	if peerUID != expectedUID {
-		return fmt.Errorf("unauthorized peer UID %d (expected %d)", peerUID, expectedUID)
-	}
-	return nil
-}
 
 // GetProcessStartTimeNs reads /proc/<pid>/stat field 22 (starttime clock ticks)
 // and verifies process ownership via Lstat on /proc/<pid>.

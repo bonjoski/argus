@@ -1,6 +1,10 @@
 package version
 
-import "fmt"
+import (
+	"fmt"
+
+	kitbuildinfo "github.com/bonjoski/kit/buildinfo"
+)
 
 var (
 	// Version is the single source of truth for the Argus release version.
@@ -13,7 +17,21 @@ var (
 	BuildDate = "unknown"
 )
 
+// Resolve returns single-source build metadata via github.com/bonjoski/kit/buildinfo.
+func Resolve() kitbuildinfo.Info {
+	c := GitCommit
+	if c == "unknown" || c == "none" {
+		c = ""
+	}
+	d := BuildDate
+	if d == "unknown" {
+		d = ""
+	}
+	return kitbuildinfo.Resolve("argus", Version, c, d)
+}
+
 // Formatted returns the human-readable version string including commit and build timestamp.
 func Formatted() string {
-	return fmt.Sprintf("%s (commit: %s, built: %s)", Version, GitCommit, BuildDate)
+	info := Resolve()
+	return fmt.Sprintf("%s (commit: %s, built: %s)", info.Version, info.Commit, info.Date)
 }

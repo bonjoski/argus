@@ -38,3 +38,8 @@ func VerifyFileOwnerAndNotSymlink(path string) error {
 	}
 	return nil
 }
+
+// IsOwnedByCurrentUser returns true on platforms without POSIX UID file ownership metadata.
+func IsOwnedByCurrentUser(fi os.FileInfo) bool {
+	return fi != nil
+}

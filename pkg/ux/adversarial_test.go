@@ -157,3 +157,36 @@ func TestHeadlessConcurrency_N8NoPrompts(t *testing.T) {
 		t.Fatalf("N=8 concurrent spellcheck renders exceeded 500ms")
 	}
 }
+
+func TestFixForwardRender_InvalidCodeAndUsageErrHint(t *testing.T) {
+	var emptyBuf bytes.Buffer
+	ffe := &FixForwardError{
+		Tool:        "argus",
+		Code:        "",
+		Summary:     "Failed",
+		DeepWhy:     "Details",
+		ExitCode:    1,
+	}
+	if err := ffe.Render(&emptyBuf, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(emptyBuf.String(), "argus explain ") {
+		t.Fatalf("empty Code must not emit dangling explain hint: %q", emptyBuf.String())
+	}
+
+	var usageBuf bytes.Buffer
+	usage := &FixForwardError{
+		Tool:        "argus",
+		Code:        "ARGUS_USAGE",
+		Summary:     "Bad flag",
+		WhyOneLiner: "Check flags",
+		DeepWhy:     "Details",
+		ExitCode:    2,
+	}
+	if err := usage.Render(&usageBuf, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(usageBuf.String(), "explain") {
+		t.Fatalf("usage error (exit 2) must suppress explain hint: %q", usageBuf.String())
+	}
+}

@@ -1,10 +1,6 @@
 // Package epvp implements the Project Policy Manifest Specification (PPMS v1),
 // Ecosystem Policy Validation Protocol (EPVP v1), and BONJOSKI_POLICY_ARGUS
-// startup enforcement for Argus.
-//
-// Validation is strictly computational (zero network calls, zero filesystem writes,
-// zero hardware prompts) and fail-closed on malformed payloads, unknown fields,
-// duplicate keys, type confusion, or injection vectors, with redacted errors.
+// startup enforcement for Argus via github.com/bonjoski/kit/epvp.
 package epvp
 
 import (
@@ -14,31 +10,32 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/url"
 	"os"
 	"path"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
+
+	kitepvp "github.com/bonjoski/kit/epvp"
 )
 
 const (
 	// ProtocolVersion is the supported EPVP wire protocol version.
-	ProtocolVersion = "1.0"
+	ProtocolVersion = kitepvp.ProtocolVersion
 	// ToolName is the canonical Argus tool identifier.
 	ToolName = "argus"
 	// PolicyEnvVar is the ambient environment variable carrying the effective policy JSON.
 	PolicyEnvVar = "BONJOSKI_POLICY_ARGUS"
 	// MaxEnvPolicyBytes caps BONJOSKI_POLICY_ARGUS at 64 KiB.
-	MaxEnvPolicyBytes = 64 << 10
+	MaxEnvPolicyBytes = kitepvp.MaxEnvPolicyBytes
 	// MaxRequestBytes caps incoming EPVP stdin payloads at 64 KiB.
-	MaxRequestBytes = MaxEnvPolicyBytes
+	MaxRequestBytes = kitepvp.MaxRequestBytes
 	// MaxArrayItems caps per-field list lengths to prevent resource exhaustion.
-	MaxArrayItems = 256
+	MaxArrayItems = kitepvp.MaxArrayItems
 	// MaxItemLength caps per-element string length.
-	MaxItemLength = 512
+	MaxItemLength = kitepvp.MaxStringLen
 )
 
 // ErrPolicyInvalid is returned when BONJOSKI_POLICY_ARGUS fails fail-closed validation.
@@ -67,53 +64,21 @@ var embeddedManifest []byte
 
 var (
 	reScopePattern = regexp.MustCompile(`^(@[A-Za-z0-9._-]+/[A-Za-z0-9._*-]+|[A-Za-z0-9._-]+/\*)$`)
-	validActions   = map[string]struct{}{
-		"SIGKILL": {},
-		"BLOCK":   {},
-		"WARN":    {},
-	}
 	validPackageManagers = map[string]struct{}{
 		"npm": {}, "pnpm": {}, "yarn": {}, "bun": {},
 		"pip": {}, "uv": {}, "cargo": {}, "go": {},
 		"rubygems": {}, "composer": {}, "maven": {}, "nuget": {}, "pub": {}, "hex": {}, "swift": {},
 	}
-	allowedPolicyFields = map[string]struct{}{
-		"allowed_registries":          {},
-		"blocked_registries":          {},
-		"allowed_internal_scopes":     {},
-		"strict_slopsquatting":        {},
-		"max_levenshtein_distance":    {},
-		"min_package_age_hours":       {},
-		"quarry_engine_enabled":       {},
-		"min_quarry_reputation_score": {},
-		"killswitch_bus_active":       {},
-		"action_on_breach":            {},
-		"supported_package_managers":  {},
-	}
 )
 
 // Request is the EPVP v1 validation request envelope.
-type Request struct {
-	ProtocolVersion string          `json:"protocol_version"`
-	Tool            string          `json:"tool"`
-	Policy          json.RawMessage `json:"policy"`
-}
+type Request = kitepvp.Request
 
 // ValidationError describes a single fail-closed policy violation without echoing raw policy values.
-type ValidationError struct {
-	Field   string `json:"field"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+type ValidationError = kitepvp.ValidationError
 
 // Response is the EPVP v1 validation response envelope.
-type Response struct {
-	ProtocolVersion string            `json:"protocol_version"`
-	Tool            string            `json:"tool"`
-	Valid           bool              `json:"valid"`
-	Errors          []ValidationError `json:"errors,omitempty"`
-	Warnings        []string          `json:"warnings,omitempty"`
-}
+type Response = kitepvp.Response
 
 // Policy represents the effective runtime policy for Argus.
 type Policy struct {
@@ -396,11 +361,25 @@ func (p Policy) CheckPackageAgeHours(ageHours float64) error {
 	return nil
 }
 
+var (
+	validatorOnce sync.Once
+	validatorInst *kitepvp.Validator
+)
+
+func validator() *kitepvp.Validator {
+	validatorOnce.Do(func() {
+		v, err := kitepvp.NewValidator(ToolName, embeddedManifest)
+		if err != nil {
+			panic("epvp: corrupt embedded policy.manifest.json: " + err.Error())
+		}
+		validatorInst = v
+	})
+	return validatorInst
+}
+
 // ManifestBytes returns a copy of Argus's embedded canonical PPMS v1 manifest.
 func ManifestBytes() []byte {
-	out := make([]byte, len(embeddedManifest))
-	copy(out, embeddedManifest)
-	return out
+	return validator().ManifestBytes()
 }
 
 // LoadFromEnv reads and strictly validates BONJOSKI_POLICY_ARGUS if set.
@@ -416,37 +395,20 @@ func LoadFromEnvValue(raw string, isSet bool) (Policy, bool, error) {
 	if !isSet {
 		return DefaultPolicy(), false, nil
 	}
-	if len(raw) > MaxEnvPolicyBytes {
-		return Policy{}, true, &PolicyError{
-			Field:   "$",
-			Code:    "PAYLOAD_TOO_LARGE",
-			Message: fmt.Sprintf("%s exceeds %d byte cap", PolicyEnvVar, MaxEnvPolicyBytes),
-		}
-	}
-	if strings.TrimSpace(raw) == "" {
-		return Policy{}, true, &PolicyError{
-			Field:   "$",
-			Code:    "EMPTY_INPUT",
-			Message: fmt.Sprintf("%s is set but empty", PolicyEnvVar),
-		}
-	}
-
-	errs, _ := ValidatePolicyBlock([]byte(raw))
-	if len(errs) > 0 {
-		return Policy{}, true, &PolicyError{
-			Field:   errs[0].Field,
-			Code:    errs[0].Code,
-			Message: errs[0].Message,
-		}
-	}
-
 	pol := DefaultPolicy()
-	if err := json.Unmarshal([]byte(raw), &pol); err != nil {
-		return Policy{}, true, &PolicyError{
-			Field:   "$",
-			Code:    "MALFORMED_JSON",
-			Message: "failed to decode policy object",
+	if _, err := validator().LoadEnvValueInto(raw, true, &pol); err != nil {
+		var pe *kitepvp.PolicyError
+		if errors.As(err, &pe) {
+			field := pe.Field
+			if pe.Code == "UNKNOWN_FIELD" {
+				field = "$"
+			}
+			return Policy{}, true, &PolicyError{Field: field, Code: pe.Code, Message: pe.Message}
 		}
+		return Policy{}, true, &PolicyError{Field: "$", Code: "MALFORMED_JSON", Message: "failed to decode policy object"}
+	}
+	if errs, _ := postValidatePolicy([]byte(raw)); len(errs) > 0 {
+		return Policy{}, true, &PolicyError{Field: errs[0].Field, Code: errs[0].Code, Message: errs[0].Message}
 	}
 	return pol, true, nil
 }
@@ -459,317 +421,106 @@ func DecodePolicyBlock(raw []byte) (Policy, error) {
 
 // ValidateReader reads an EPVP v1 JSON request from r and validates the Argus policy block.
 func ValidateReader(r io.Reader) Response {
-	resp := Response{
-		ProtocolVersion: ProtocolVersion,
-		Tool:            ToolName,
-		Valid:           false,
-	}
-
+	resp := Response{ProtocolVersion: ProtocolVersion, Tool: ToolName}
 	if r == nil {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "EMPTY_INPUT",
-			Message: "validation input stream is nil",
-		})
+		resp.Errors = []ValidationError{{Field: "$", Code: "EMPTY_INPUT", Message: "validation input stream is nil"}}
 		return resp
 	}
-
-	limited := io.LimitReader(r, MaxRequestBytes+1)
-	raw, err := io.ReadAll(limited)
+	raw, err := io.ReadAll(io.LimitReader(r, MaxRequestBytes+1))
 	if err != nil {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "READ_ERROR",
-			Message: "failed to read validation request",
-		})
+		resp.Errors = []ValidationError{{Field: "$", Code: "READ_ERROR", Message: "failed to read validation request"}}
 		return resp
 	}
-	if len(raw) == 0 || len(bytes.TrimSpace(raw)) == 0 {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "EMPTY_INPUT",
-			Message: "empty validation payload",
-		})
+	if len(bytes.TrimSpace(raw)) == 0 {
+		resp.Errors = []ValidationError{{Field: "$", Code: "EMPTY_INPUT", Message: "empty validation payload"}}
 		return resp
 	}
 	if len(raw) > MaxRequestBytes {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "PAYLOAD_TOO_LARGE",
-			Message: fmt.Sprintf("validation payload exceeds maximum size of %d bytes", MaxRequestBytes),
-		})
+		resp.Errors = []ValidationError{{Field: "$", Code: "PAYLOAD_TOO_LARGE", Message: fmt.Sprintf("validation payload exceeds maximum size of %d bytes", MaxRequestBytes)}}
 		return resp
 	}
-
 	return ValidateBytes(raw)
 }
 
 // ValidateBytes validates a raw JSON EPVP v1 request payload.
 func ValidateBytes(raw []byte) Response {
-	resp := Response{
-		ProtocolVersion: ProtocolVersion,
-		Tool:            ToolName,
-		Valid:           false,
-	}
-
-	if len(raw) > MaxRequestBytes {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "PAYLOAD_TOO_LARGE",
-			Message: fmt.Sprintf("validation payload exceeds maximum size of %d bytes", MaxRequestBytes),
-		})
+	resp := validator().ValidateBytes(raw)
+	resp.Errors = normalizeValidationErrors(resp.Errors)
+	if !resp.Valid {
 		return resp
 	}
-
-	if err := rejectDuplicateJSONKeys(raw); err != nil {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "MALFORMED_JSON",
-			Message: "duplicate or malformed JSON keys in EPVP request",
-		})
-		return resp
-	}
-
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	dec.UseNumber()
-
 	var req Request
-	if err := dec.Decode(&req); err != nil {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "MALFORMED_JSON",
-			Message: "invalid EPVP request JSON",
-		})
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &req); err != nil {
+		resp.Errors = []ValidationError{{Field: "$", Code: "MALFORMED_JSON", Message: "invalid EPVP request JSON"}}
+		resp.Valid = false
 		return resp
 	}
-
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "TRAILING_DATA",
-			Message: "unexpected trailing data after EPVP request JSON object",
-		})
-		return resp
-	}
-
-	if err := validateExactEnvelopeKeys(raw); err != nil {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "$",
-			Code:    "MALFORMED_JSON",
-			Message: "EPVP envelope keys must match canonical lowercase names",
-		})
-		return resp
-	}
-
-	if req.ProtocolVersion != ProtocolVersion {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "protocol_version",
-			Code:    "UNSUPPORTED_PROTOCOL",
-			Message: fmt.Sprintf("expected protocol_version %q", ProtocolVersion),
-		})
-	}
-	if req.Tool != ToolName {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "tool",
-			Code:    "TOOL_MISMATCH",
-			Message: fmt.Sprintf("expected tool %q", ToolName),
-		})
-	}
-	trimmedPol := bytes.TrimSpace(req.Policy)
-	if len(trimmedPol) == 0 || bytes.Equal(trimmedPol, []byte("null")) {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "policy",
-			Code:    "REQUIRED_FIELD",
-			Message: "policy object is required",
-		})
-		return resp
-	}
-	if len(trimmedPol) > MaxEnvPolicyBytes {
-		resp.Errors = append(resp.Errors, ValidationError{
-			Field:   "policy",
-			Code:    "PAYLOAD_TOO_LARGE",
-			Message: fmt.Sprintf("policy object exceeds %d byte cap", MaxEnvPolicyBytes),
-		})
-		return resp
-	}
-
-	policyErrs, warnings := ValidatePolicyBlock(req.Policy)
-	resp.Errors = append(resp.Errors, policyErrs...)
+	extra, warnings := postValidatePolicy(req.Policy)
 	resp.Warnings = append(resp.Warnings, warnings...)
-	resp.Valid = len(resp.Errors) == 0
+	if len(extra) > 0 {
+		resp.Errors = append(resp.Errors, extra...)
+		resp.Valid = false
+	}
 	return resp
 }
 
 // ValidatePolicyBlock strictly validates an Argus policy JSON object against PPMS v1.
 // All error messages are redacted and never echo raw policy values.
 func ValidatePolicyBlock(rawPolicy []byte) ([]ValidationError, []string) {
-	if len(bytes.TrimSpace(rawPolicy)) > MaxEnvPolicyBytes {
-		return []ValidationError{{
-			Field:   "policy",
-			Code:    "PAYLOAD_TOO_LARGE",
-			Message: fmt.Sprintf("policy object exceeds %d byte cap", MaxEnvPolicyBytes),
-		}}, nil
+	errs, _ := validator().ValidatePolicyBlock(rawPolicy)
+	errs = normalizeValidationErrors(errs)
+	if len(errs) > 0 {
+		return errs, nil
 	}
+	return postValidatePolicy(rawPolicy)
+}
 
-	if err := rejectDuplicateJSONKeys(rawPolicy); err != nil {
-		return []ValidationError{{
-			Field:   "policy",
-			Code:    "MALFORMED_JSON",
-			Message: "duplicate or malformed JSON keys in policy object",
-		}}, nil
-	}
-
-	var errs []ValidationError
-	var warnings []string
-
-	dec := json.NewDecoder(bytes.NewReader(rawPolicy))
-	dec.UseNumber()
-
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil || obj == nil {
-		return []ValidationError{{
-			Field:   "policy",
-			Code:    "INVALID_TYPE",
-			Message: "policy must be a valid JSON object",
-		}}, nil
-	}
-
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return []ValidationError{{
-			Field:   "policy",
-			Code:    "TRAILING_DATA",
-			Message: "unexpected trailing data in policy object",
-		}}, nil
-	}
-
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	for _, k := range keys {
-		if _, ok := allowedPolicyFields[k]; !ok {
-			errs = append(errs, ValidationError{
-				Field:   "$",
-				Code:    "UNKNOWN_FIELD",
-				Message: "unknown Argus policy field rejected (additionalProperties=false)",
-			})
+func normalizeValidationErrors(errs []ValidationError) []ValidationError {
+	for i := range errs {
+		if errs[i].Code == "UNKNOWN_FIELD" {
+			errs[i].Field = "$"
+		}
+		if errs[i].Code == "INVALID_ENUM" && strings.HasPrefix(errs[i].Field, "supported_package_managers[") {
+			errs[i].Code = "INVALID_VALUE"
 		}
 	}
+	return errs
+}
 
-	if rawStrict, ok := obj["strict_slopsquatting"]; !ok {
-		errs = append(errs, ValidationError{
-			Field:   "strict_slopsquatting",
-			Code:    "REQUIRED_FIELD",
-			Message: "strict_slopsquatting is required",
-		})
-	} else if b, isBool := rawStrict.(bool); !isBool {
-		errs = append(errs, ValidationError{
-			Field:   "strict_slopsquatting",
-			Code:    "INVALID_TYPE",
-			Message: "strict_slopsquatting must be a boolean",
-		})
-	} else if !b {
+func postValidatePolicy(rawPolicy []byte) ([]ValidationError, []string) {
+	var pol Policy
+	if err := json.Unmarshal(rawPolicy, &pol); err != nil {
+		return []ValidationError{{Field: "policy", Code: "MALFORMED_JSON", Message: "failed to decode policy object"}}, nil
+	}
+	var warnings []string
+	if !pol.StrictSlopsquatting {
 		warnings = append(warnings, "strict_slopsquatting=false lowers slopsquatting protection")
 	}
-
-	if rawAction, ok := obj["action_on_breach"]; !ok {
-		errs = append(errs, ValidationError{
-			Field:   "action_on_breach",
-			Code:    "REQUIRED_FIELD",
-			Message: "action_on_breach is required (SIGKILL, BLOCK, or WARN)",
-		})
-	} else if action, isStr := rawAction.(string); !isStr {
-		errs = append(errs, ValidationError{
-			Field:   "action_on_breach",
-			Code:    "INVALID_TYPE",
-			Message: "action_on_breach must be a string",
-		})
-	} else if _, valid := validActions[action]; !valid {
-		errs = append(errs, ValidationError{
-			Field:   "action_on_breach",
-			Code:    "INVALID_ENUM",
-			Message: "action_on_breach must be one of: SIGKILL, BLOCK, WARN",
-		})
-	} else if action == "WARN" {
+	if pol.ActionOnBreach == "WARN" {
 		warnings = append(warnings, "action_on_breach=WARN does not halt malicious package installs")
 	}
 
-	for _, boolField := range []string{"quarry_engine_enabled", "killswitch_bus_active"} {
-		if v, ok := obj[boolField]; ok {
-			if _, isBool := v.(bool); !isBool {
-				errs = append(errs, ValidationError{
-					Field:   boolField,
-					Code:    "INVALID_TYPE",
-					Message: fmt.Sprintf("%s must be a boolean", boolField),
-				})
-			}
+	var errs []ValidationError
+	for i, s := range pol.AllowedRegistries {
+		if msg := validateAllowedRegistryURL(s); msg != "" {
+			errs = append(errs, ValidationError{Field: fmt.Sprintf("allowed_registries[%d]", i), Code: "INVALID_VALUE", Message: msg})
 		}
 	}
-
-	intBounds := []struct {
-		field string
-		min   int64
-		max   int64
-	}{
-		{"max_levenshtein_distance", 0, 5},
-		{"min_package_age_hours", 0, 8760},
-		{"min_quarry_reputation_score", 0, 100},
-	}
-	for _, ib := range intBounds {
-		if v, ok := obj[ib.field]; ok {
-			n, errMsg := parseStrictInt(v)
-			if errMsg != "" {
-				errs = append(errs, ValidationError{
-					Field:   ib.field,
-					Code:    "INVALID_TYPE",
-					Message: ib.field + " " + errMsg,
-				})
-			} else if n < ib.min || n > ib.max {
-				errs = append(errs, ValidationError{
-					Field:   ib.field,
-					Code:    "OUT_OF_RANGE",
-					Message: fmt.Sprintf("%s must be between %d and %d", ib.field, ib.min, ib.max),
-				})
-			}
+	for i, s := range pol.BlockedRegistries {
+		if _, _, err := parseBlockedRegistryRule(s); err != nil {
+			errs = append(errs, ValidationError{Field: fmt.Sprintf("blocked_registries[%d]", i), Code: "INVALID_VALUE", Message: err.Error()})
 		}
 	}
-
-	if v, ok := obj["allowed_registries"]; ok {
-		errs = append(errs, validateStringList("allowed_registries", v, validateAllowedRegistryURL)...)
+	for i, s := range pol.AllowedInternalScopes {
+		if !reScopePattern.MatchString(s) {
+			errs = append(errs, ValidationError{Field: fmt.Sprintf("allowed_internal_scopes[%d]", i), Code: "INVALID_VALUE", Message: "invalid internal scope pattern"})
+		}
 	}
-
-	if v, ok := obj["blocked_registries"]; ok {
-		errs = append(errs, validateStringList("blocked_registries", v, func(s string) string {
-			if _, _, err := parseBlockedRegistryRule(s); err != nil {
-				return err.Error()
-			}
-			return ""
-		})...)
+	for i, s := range pol.SupportedPackageManagers {
+		if _, valid := validPackageManagers[s]; !valid {
+			errs = append(errs, ValidationError{Field: fmt.Sprintf("supported_package_managers[%d]", i), Code: "INVALID_VALUE", Message: "unsupported package manager"})
+		}
 	}
-
-	if v, ok := obj["allowed_internal_scopes"]; ok {
-		errs = append(errs, validateStringList("allowed_internal_scopes", v, func(s string) string {
-			if !reScopePattern.MatchString(s) {
-				return "invalid internal scope pattern"
-			}
-			return ""
-		})...)
-	}
-
-	if v, ok := obj["supported_package_managers"]; ok {
-		errs = append(errs, validateStringList("supported_package_managers", v, func(s string) string {
-			if _, valid := validPackageManagers[s]; !valid {
-				return "unsupported package manager"
-			}
-			return ""
-		})...)
-	}
-
 	return errs, warnings
 }
 
@@ -791,140 +542,6 @@ func validateAllowedRegistryURL(raw string) string {
 		return "allowed registry must not embed credentials in URL"
 	}
 	return ""
-}
-
-func validateExactEnvelopeKeys(raw []byte) error {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return err
-	}
-	for k := range top {
-		if k != "protocol_version" && k != "tool" && k != "policy" {
-			return fmt.Errorf("non-canonical envelope key")
-		}
-	}
-	return nil
-}
-
-func rejectDuplicateJSONKeys(raw []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	return checkDuplicateTokens(dec)
-}
-
-func checkDuplicateTokens(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := make(map[string]struct{})
-		for dec.More() {
-			kTok, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			k, ok := kTok.(string)
-			if !ok {
-				return fmt.Errorf("expected object key")
-			}
-			if _, dup := seen[k]; dup {
-				return fmt.Errorf("duplicate key")
-			}
-			seen[k] = struct{}{}
-			if err := checkDuplicateTokens(dec); err != nil {
-				return err
-			}
-		}
-		endTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := endTok.(json.Delim); !ok || d != '}' {
-			return fmt.Errorf("expected closing brace")
-		}
-	case '[':
-		for dec.More() {
-			if err := checkDuplicateTokens(dec); err != nil {
-				return err
-			}
-		}
-		endTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := endTok.(json.Delim); !ok || d != ']' {
-			return fmt.Errorf("expected closing bracket")
-		}
-	}
-	return nil
-}
-
-func validateStringList(field string, v any, check func(string) string) []ValidationError {
-	arr, ok := v.([]any)
-	if !ok {
-		return []ValidationError{{
-			Field:   field,
-			Code:    "INVALID_TYPE",
-			Message: fmt.Sprintf("%s must be an array of strings", field),
-		}}
-	}
-	if len(arr) > MaxArrayItems {
-		return []ValidationError{{
-			Field:   field,
-			Code:    "LIMIT_EXCEEDED",
-			Message: fmt.Sprintf("%s exceeds maximum length of %d items", field, MaxArrayItems),
-		}}
-	}
-	var errs []ValidationError
-	for i, elem := range arr {
-		s, ok := elem.(string)
-		if !ok {
-			errs = append(errs, ValidationError{
-				Field:   fmt.Sprintf("%s[%d]", field, i),
-				Code:    "INVALID_TYPE",
-				Message: fmt.Sprintf("%s[%d] must be a string", field, i),
-			})
-			continue
-		}
-		if len(s) > MaxItemLength {
-			errs = append(errs, ValidationError{
-				Field:   fmt.Sprintf("%s[%d]", field, i),
-				Code:    "LIMIT_EXCEEDED",
-				Message: fmt.Sprintf("%s[%d] exceeds maximum length of %d characters", field, i, MaxItemLength),
-			})
-			continue
-		}
-		if msg := check(s); msg != "" {
-			errs = append(errs, ValidationError{
-				Field:   fmt.Sprintf("%s[%d]", field, i),
-				Code:    "INVALID_VALUE",
-				Message: msg,
-			})
-		}
-	}
-	return errs
-}
-
-func parseStrictInt(v any) (int64, string) {
-	num, ok := v.(json.Number)
-	if !ok {
-		return 0, "must be an integer"
-	}
-	raw := num.String()
-	if strings.ContainsAny(raw, ".eE") {
-		return 0, "must be an integer (fractional or scientific notation not allowed)"
-	}
-	n, err := num.Int64()
-	if err != nil || n == math.MinInt64 {
-		return 0, "must be a valid 64-bit integer"
-	}
-	return n, ""
 }
 
 func hasControlChars(s string) bool {

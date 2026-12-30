@@ -5,11 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"runtime"
 	"strings"
 	"sync"
+
+	kitredact "github.com/bonjoski/kit/redact"
 )
 
 var (
@@ -21,79 +22,34 @@ var (
 )
 
 // SecretPattern defines a regex pattern paired with an identification label.
-type SecretPattern struct {
-	Name    string
-	Regex   *regexp.Regexp
-	MinLen  int
-	Entropy float64
+type SecretPattern = kitredact.SecretPattern
+
+var (
+	dbURIPattern       = regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/[^:\s]+:([^@\s]+)@[^\s]+\b`)
+	unquotedKeyPattern = regexp.MustCompile(`(?i)\b(?:[a-z0-9_.-]*[_.-])?(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|credential)\s*[:=]\s*([^\s"'` + "`" + `,;)}\]]{8,})`)
+)
+
+// BuiltinPatterns provides curated high-fidelity detection rules for credentials via github.com/bonjoski/kit/redact,
+// restoring full [^@\s]+ password coverage on Database Connection URIs and strict delimiter stopping on Unquoted Key Assignment.
+var BuiltinPatterns = buildBuiltinPatterns()
+
+func buildBuiltinPatterns() []SecretPattern {
+	patterns := kitredact.DefaultPatterns()
+	for i := range patterns {
+		switch patterns[i].Name {
+		case "Database Connection URI":
+			patterns[i].Regex = dbURIPattern
+		case "Unquoted Key Assignment":
+			patterns[i].Regex = unquotedKeyPattern
+			patterns[i].MinLen = 0
+		}
+	}
+	return patterns
 }
 
-// BuiltinPatterns provides curated high-fidelity detection rules for credentials.
-var BuiltinPatterns = []SecretPattern{
-	{
-		Name:  "AWS Access Key ID",
-		Regex: regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-	},
-	{
-		Name:  "Anthropic API Key",
-		Regex: regexp.MustCompile(`\bsk-ant-[a-zA-Z0-9_\-]{32,}\b`),
-	},
-	{
-		Name:  "OpenAI API Key",
-		Regex: regexp.MustCompile(`\bsk-[a-zA-Z0-9_\-]{20,}\b`),
-	},
-	{
-		Name:  "Google API Key",
-		Regex: regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`),
-	},
-	{
-		Name:  "GitHub Personal Access Token",
-		Regex: regexp.MustCompile(`\bghp_[a-zA-Z0-9]{36}\b`),
-	},
-	{
-		Name:  "GitHub Fine-Grained Token",
-		Regex: regexp.MustCompile(`\bgithub_pat_[a-zA-Z0-9_]{82}\b`),
-	},
-	{
-		Name:  "Slack Token",
-		Regex: regexp.MustCompile(`\bxox[baprs]-[0-9a-zA-Z\-]{10,48}\b`),
-	},
-	{
-		Name:  "Database Connection URI",
-		Regex: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss|amqp|amqps):\/\/[^:\s]+:([^@\s]+)@[^\s]+\b`),
-	},
-	{
-		Name:  "Private Key Header",
-		Regex: regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----`),
-	},
-	{
-		Name:  "Generic Key Assignment",
-		Regex: regexp.MustCompile(`(?i)(?:api_key|apikey|secret|password|token|bearer|credential)\s*[:=]\s*["']([^"']{8,})["']`),
-	},
-}
-
-// ShannonEntropy calculates the Shannon entropy of a string in bits per character.
-// Strings with high randomness (like cryptographic keys and tokens) typically score >= 4.2.
+// ShannonEntropy calculates the Shannon entropy of a string in bits per character via github.com/bonjoski/kit/redact.
 func ShannonEntropy(s string) float64 {
-	if len(s) == 0 {
-		return 0.0
-	}
-
-	freq := make(map[rune]float64)
-	runeCount := 0
-	for _, c := range s {
-		freq[c]++
-		runeCount++
-	}
-
-	length := float64(runeCount)
-	var entropy float64
-	for _, count := range freq {
-		p := count / length
-		entropy -= p * math.Log2(p)
-	}
-
-	return entropy
+	return kitredact.ShannonEntropy(s)
 }
 
 // IsHighEntropy returns true if the candidate token exceeds the minimum entropy threshold
@@ -191,9 +147,7 @@ func (tm *TokenMap) Zeroize() {
 
 	for k, v := range tm.refToSecret {
 		b := []byte(v)
-		for i := range b {
-			b[i] = 0
-		}
+		kitredact.ZeroBytes(b)
 		delete(tm.refToSecret, k)
 	}
 	for k := range tm.secretToRef {
@@ -289,24 +243,29 @@ func (r *Redactor) Redact(input string) (string, *TokenMap, error) {
 
 	// 2. Second Pass: High-Fidelity RegEx Patterns
 	for _, p := range r.cfg.Patterns {
-		matches := p.Regex.FindAllStringSubmatch(output, -1)
-		for _, m := range matches {
-			if len(m) == 0 {
+		if p.Regex == nil {
+			continue
+		}
+		indices := p.Regex.FindAllStringSubmatchIndex(output, -1)
+		var replacements []string
+		for _, idx := range indices {
+			if len(idx) < 2 {
 				continue
 			}
-			candidate := m[0]
-			if len(m) > 1 && len(m[1]) > 0 {
-				candidate = m[1]
+			start, end := idx[0], idx[1]
+			if len(idx) >= 4 && idx[2] >= 0 && idx[3] > idx[2] {
+				start, end = idx[2], idx[3]
 			}
-
-			if validPlaceholderRe.MatchString(candidate) {
+			if isValidPlaceholderMatch(output, start, end) {
 				continue
 			}
-
+			candidate := output[start:end]
 			if p.Entropy > 0 && !IsHighEntropy(candidate, p.MinLen, p.Entropy) {
 				continue
 			}
-
+			replacements = append(replacements, candidate)
+		}
+		for _, candidate := range replacements {
 			ref := tm.Add(candidate, p.Name)
 			output = strings.ReplaceAll(output, candidate, ref)
 		}
@@ -368,11 +327,14 @@ func (r *Redactor) FailClosedWireGuard(payload []byte) error {
 
 	// 2. High-fidelity patterns check
 	for _, p := range r.cfg.Patterns {
+		if p.Regex == nil {
+			continue
+		}
 		if len(p.Regex.SubexpNames()) > 1 {
-			matches := p.Regex.FindAllStringSubmatch(s, -1)
-			for _, m := range matches {
-				if len(m) > 1 && len(m[1]) > 0 {
-					if !validPlaceholderRe.MatchString(m[1]) {
+			indices := p.Regex.FindAllStringSubmatchIndex(s, -1)
+			for _, idx := range indices {
+				if len(idx) >= 4 && idx[2] >= 0 && idx[3] > idx[2] {
+					if !isValidPlaceholderMatch(s, idx[2], idx[3]) {
 						return fmt.Errorf("%w: unredacted credential in %s", ErrSecretLeakageDetected, p.Name)
 					}
 				}
@@ -397,4 +359,26 @@ func (r *Redactor) FailClosedWireGuard(payload []byte) error {
 	}
 
 	return nil
+}
+
+// isValidPlaceholderMatch recognizes complete [SECRET_REF_<16hex>] tokens even when an
+// unquoted assignment regex stops before the closing ']', while rejecting tokens glued to trailing secrets.
+func isValidPlaceholderMatch(s string, start, end int) bool {
+	if start < 0 || end <= start || end > len(s) {
+		return false
+	}
+	if validPlaceholderRe.MatchString(s[start:end]) {
+		return true
+	}
+	if end < len(s) && s[end] == ']' && validPlaceholderRe.MatchString(s[start:end+1]) {
+		after := end + 1
+		if after == len(s) {
+			return true
+		}
+		switch s[after] {
+		case ' ', '\t', '\r', '\n', ',', ';', ')', '}', ']', '"', '\'', '`', '@':
+			return true
+		}
+	}
+	return false
 }

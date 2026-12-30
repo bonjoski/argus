@@ -6,9 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/mldsa"
-	"crypto/sha512"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -17,7 +15,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,6 +26,9 @@ import (
 	"time"
 
 	"bonjoski/argus/rules"
+	kitfsconfine "github.com/bonjoski/kit/fsconfine"
+	kitintegrity "github.com/bonjoski/kit/integrity"
+	kitsafehttp "github.com/bonjoski/kit/safehttp"
 )
 
 const (
@@ -72,18 +72,6 @@ var (
 		"github.com":                           true,
 		"objects.githubusercontent.com":        true,
 		"release-assets.githubusercontent.com": true,
-	}
-
-	blockedCIDRPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (incl. 100.100.100.200)
-		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
-		netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
-		netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking (RFC 2544)
-		netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
-		netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
-		netip.MustParsePrefix("240.0.0.0/4"),     // Reserved
-		netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known prefix
-		netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix
 	}
 
 	activeCacheMu      sync.RWMutex
@@ -521,15 +509,7 @@ func readRootRegularFile(root *os.Root, name string, maxBytes int64) ([]byte, er
 }
 
 func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
-	clean := filepath.Clean(path)
-	dir := filepath.Dir(clean)
-	base := filepath.Base(clean)
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	return readRootRegularFile(root, base, maxBytes)
+	return kitfsconfine.ReadConfinedFileBounded(path, maxBytes)
 }
 
 // ResolveActiveRulePackDir reads the atomic active.version pointer file under stateDir
@@ -617,8 +597,7 @@ func verifyAndLoadRulePackDir(dir string, trustedKeys []*mldsa.PublicKey, minPac
 		if totalRead > MaxRulePackTotalBytes {
 			return nil, nil, nil, "", fmt.Errorf("rule pack total bytes exceeded %d", MaxRulePackTotalBytes)
 		}
-		sum := sha512.Sum512(data)
-		gotHex := hex.EncodeToString(sum[:])
+		gotHex := sha512Hex(data)
 		if subtle.ConstantTimeCompare([]byte(gotHex), []byte(entry.SHA512)) != 1 {
 			return nil, nil, nil, "", fmt.Errorf("rule %q SHA-512 digest mismatch", entry.Path)
 		}
@@ -991,15 +970,11 @@ func installRulePackFromBytes(stateDir string, tarGzBytes []byte, trustedKeys []
 	}
 
 	lockPath := filepath.Join(rulesBase, ".update.lock")
-	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := acquireRulePackUpdateLock(context.Background(), lockPath)
 	if err != nil {
-		return nil, fmt.Errorf("open update lock: %w", err)
-	}
-	defer func() { _ = lockFile.Close() }()
-	if err := lockFileExclusive(lockFile); err != nil {
 		return nil, err
 	}
-	defer unlockFile(lockFile)
+	defer lock.Unlock()
 
 	// Embedded baseline minPackVersion stays a hard floor even with allowDowngrade=true;
 	// allowDowngrade only relaxes the current active detached pack floor.
@@ -1279,30 +1254,9 @@ func downloadRulePack(ctx context.Context, rawURL string) ([]byte, error) {
 }
 
 func isBlockedIP(ip net.IP) bool {
-	if ip == nil ||
-		ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() ||
-		ip.IsUnspecified() ||
-		ip.IsMulticast() {
-		return true
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	for _, p := range blockedCIDRPrefixes {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return kitsafehttp.IsBlockedIP(ip)
 }
 
 func sha512Hex(data []byte) string {
-	sum := sha512.Sum512(data)
-	return hex.EncodeToString(sum[:])
+	return kitintegrity.HashBytes(data).SHA512
 }
