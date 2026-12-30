@@ -456,3 +456,83 @@ func TestMirror_BackgroundManagerLifecycle(t *testing.T) {
 
 	_ = logFile
 }
+
+type staticProvAdapter struct {
+	eco  model.Ecosystem
+	prov model.PackageProvenance
+}
+
+func (a *staticProvAdapter) Ecosystem() model.Ecosystem { return a.eco }
+func (a *staticProvAdapter) FetchProvenance(_ context.Context, _, _ string) (*model.PackageProvenance, string, error) {
+	cp := a.prov
+	return &cp, "etag-static", nil
+}
+
+type staticEvaluator struct {
+	report model.RiskReport
+}
+
+func (e staticEvaluator) Evaluate(_ *model.PackageProvenance) *model.RiskReport {
+	cp := e.report
+	cp.Penalties = append([]model.HeuristicFinding(nil), e.report.Penalties...)
+	return &cp
+}
+
+func TestMirrorShouldBlock_AllowlistDoesNotWaiveTombstoneOrQuarry(t *testing.T) {
+	pol := policy.DefaultPolicy()
+	pol.Allowlist.Packages = []string{"evil-*"}
+
+	cases := []struct {
+		name      string
+		tombstone bool
+		ruleID    string
+		wantBlock bool
+	}{
+		{"tombstone", true, "HR-11", true},
+		{"quarry", false, "QUARRY-TEST-1", true},
+		{"hr10_malware", false, "HR-10", true},
+		{"hr06_typosquat", false, "HR-06", true},
+		{"hr05b_allowlisted", false, "HR-05B", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ad := &staticProvAdapter{
+				eco: model.EcosystemNPM,
+				prov: model.PackageProvenance{
+					Name:                "evil-pkg",
+					Ecosystem:           model.EcosystemNPM,
+					ResolvedVersion:     "1.0.0",
+					IsSecurityTombstone: tc.tombstone,
+				},
+			}
+			ev := staticEvaluator{
+				report: model.RiskReport{
+					Package:         "evil-pkg",
+					Ecosystem:       model.EcosystemNPM,
+					ResolvedVersion: "1.0.0",
+					TotalScore:      100,
+					RiskLevel:       model.RiskLevelCritical,
+					Blocked:         true,
+					Verdict:         model.VerdictBlock,
+					Provenance:      ad.prov,
+					Penalties: []model.HeuristicFinding{
+						{RuleID: tc.ruleID, Name: "Veto", Points: 100, Triggered: true},
+					},
+				},
+			}
+			svc := service.NewVettingService(nil, []registry.Adapter{ad}, nil, ev, time.Hour)
+			srv := NewServer(Config{
+				Policy:         pol,
+				VettingService: svc,
+				Threshold:      50,
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/evil-pkg", nil)
+			got := srv.shouldBlock(context.Background(), model.EcosystemNPM, "evil-pkg", "1.0.0", rec, req)
+			if got != tc.wantBlock {
+				t.Fatalf("%s: shouldBlock = %v, want %v (body=%s)", tc.name, got, tc.wantBlock, rec.Body.String())
+			}
+		})
+	}
+}

@@ -33,6 +33,9 @@ func (p *GoSumParser) Parse(r io.Reader) ([]LockedDependency, error) {
 		module := fields[0]
 		verTag := fields[1]
 		hash := fields[2]
+		if !strings.HasPrefix(hash, "h1:") {
+			return nil, fmt.Errorf("invalid go.sum hash algorithm for %s %s: expected h1: prefix", module, verTag)
+		}
 
 		isGoMod := strings.HasSuffix(verTag, "/go.mod")
 		cleanVer := strings.TrimSuffix(verTag, "/go.mod")
@@ -41,17 +44,33 @@ func (p *GoSumParser) Parse(r io.Reader) ([]LockedDependency, error) {
 		existing, ok := depsMap[key]
 		if !ok {
 			dep := &LockedDependency{
-				Name:          module,
-				Version:       cleanVer,
-				Ecosystem:     model.EcosystemGo,
-				IntegrityHash: hash,
-				IsTransitive:  true,
+				Name:         module,
+				Version:      cleanVer,
+				Ecosystem:    model.EcosystemGo,
+				GoModOnly:    isGoMod,
+				IsTransitive: true,
+			}
+			if isGoMod {
+				dep.GoModHash = hash
+			} else {
+				dep.IntegrityHash = hash
 			}
 			depsMap[key] = dep
 			order = append(order, key)
-		} else if !isGoMod {
-			// Prefer module code hash over go.mod hash
+			continue
+		}
+
+		if isGoMod {
+			if existing.GoModHash != "" && existing.GoModHash != hash {
+				return nil, fmt.Errorf("conflicting go.sum /go.mod hash for %s@%s", module, cleanVer)
+			}
+			existing.GoModHash = hash
+		} else {
+			if existing.IntegrityHash != "" && existing.IntegrityHash != hash {
+				return nil, fmt.Errorf("conflicting go.sum hash for %s@%s", module, cleanVer)
+			}
 			existing.IntegrityHash = hash
+			existing.GoModOnly = false
 		}
 	}
 

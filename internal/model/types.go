@@ -52,11 +52,12 @@ const (
 
 // PackageProvenance represents the unified metadata extracted from upstream registries & VCS.
 type PackageProvenance struct {
-	Name            string    `json:"name"`
-	Ecosystem       Ecosystem `json:"ecosystem"`
-	ResolvedVersion string    `json:"resolved_version"`
-	IntegrityHash   string    `json:"integrity_hash"`
-	TarballURL      string    `json:"tarball_url"`
+	Name               string    `json:"name"`
+	Ecosystem          Ecosystem `json:"ecosystem"`
+	ResolvedVersion    string    `json:"resolved_version"`
+	IntegrityHash      string    `json:"integrity_hash"`
+	GoModIntegrityHash string    `json:"go_mod_integrity_hash,omitempty"`
+	TarballURL         string    `json:"tarball_url"`
 
 	// Release Lifecycle
 	FirstReleaseDate  time.Time `json:"first_release_date"`

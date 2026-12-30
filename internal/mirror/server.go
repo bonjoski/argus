@@ -425,6 +425,18 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
+func mirrorHasNonAllowlistableVeto(rep *model.RiskReport) bool {
+	if rep == nil || rep.Provenance.IsSecurityTombstone {
+		return true
+	}
+	for _, p := range rep.Penalties {
+		if p.Triggered && (strings.HasPrefix(p.RuleID, "QUARRY-") || p.RuleID == "HR-06" || p.RuleID == "HR-10" || p.RuleID == "HR-11") {
+			return true
+		}
+	}
+	return false
+}
+
 // shouldBlock evaluates enterprise policy and VettingService for the target package.
 // If blocked, it writes HTTP 403 Forbidden with diagnostic JSON and returns true.
 func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, version string, w http.ResponseWriter, r *http.Request) bool {
@@ -449,14 +461,7 @@ func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, 
 		}
 	}
 
-	// 2. Enterprise Allowlist Rule Check (disabled when EPVP is active)
-	if s.cfg.EPVP == nil && s.cfg.Policy != nil {
-		if allowed, _ := s.cfg.Policy.MatchAllowlist(pkgName, ""); allowed {
-			return false
-		}
-	}
-
-	// 3. Pre-Flight Vetting Service (Fail-Closed Mandate: ARG-04)
+	// 2. Pre-Flight Vetting Service (Fail-Closed Mandate: ARG-04)
 	if s.cfg.VettingService == nil {
 		s.blockRequest(w, eco, pkgName, version, 100, model.RiskLevelCritical, []string{
 			"Argus mirror fail-closed: pre-flight vetting service is uninitialized",
@@ -472,9 +477,10 @@ func (s *Server) shouldBlock(ctx context.Context, eco model.Ecosystem, pkgName, 
 		return true
 	}
 
-	// Check author against allowlist (disabled when EPVP is active)
-	if s.cfg.EPVP == nil && s.cfg.Policy != nil && report.Provenance.AuthorName != "" {
-		if allowed, _ := s.cfg.Policy.MatchAllowlist(pkgName, report.Provenance.AuthorName); allowed {
+	// Check package/namespace against allowlist strictly post-resolution
+	// (disabled when EPVP is active, or on security tombstone / QUARRY-* / HR-06 / HR-10 / HR-11).
+	if s.cfg.EPVP == nil && s.cfg.Policy != nil && !mirrorHasNonAllowlistableVeto(report) {
+		if allowed, _ := s.cfg.Policy.MatchAllowlist(pkgName, ""); allowed {
 			return false
 		}
 	}

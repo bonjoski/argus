@@ -102,7 +102,22 @@ func reportHasVeto(rep *model.RiskReport) bool {
 		return false
 	}
 	for _, p := range rep.Penalties {
-		if p.Triggered && (p.RuleID == "HR-05B" || p.RuleID == "HR-06" || p.RuleID == "HR-10" || p.RuleID == "HR-11") {
+		if p.Triggered && (strings.HasPrefix(p.RuleID, "QUARRY-") || p.RuleID == "HR-05B" || p.RuleID == "HR-06" || p.RuleID == "HR-10" || p.RuleID == "HR-11") {
+			return true
+		}
+	}
+	return false
+}
+
+// reportHasNonAllowlistableVeto returns true when a finding represents confirmed
+// malice, typosquatting, a security tombstone, or a Quarry advisory that workstation
+// allowlists must never waive.
+func reportHasNonAllowlistableVeto(rep *model.RiskReport) bool {
+	if rep == nil || rep.Provenance.IsSecurityTombstone {
+		return true
+	}
+	for _, p := range rep.Penalties {
+		if p.Triggered && (strings.HasPrefix(p.RuleID, "QUARRY-") || p.RuleID == "HR-06" || p.RuleID == "HR-10" || p.RuleID == "HR-11") {
 			return true
 		}
 	}
@@ -268,8 +283,8 @@ func runVet(cmd *cobra.Command, args []string) error {
 				}
 			}
 		}
-		if !epvpActive {
-			if allowed, reason := entPolicy.MatchAllowlist(pkgName, report.Provenance.AuthorName); allowed {
+		if !epvpActive && !reportHasNonAllowlistableVeto(report) {
+			if allowed, reason := entPolicy.MatchAllowlist(pkgName, ""); allowed {
 				report.TotalScore = 0
 				report.RiskLevel = model.RiskLevelLow
 				report.Offsets = append(report.Offsets, model.MitigatingOffsetFinding{
@@ -452,6 +467,30 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	if envErr != nil {
 		return epvpPolicyFixForward(envErr, "ARGUS_POLICY_INVALID", 10)
 	}
+	entPolicy, polErr := policy.Load("")
+	if polErr != nil {
+		return &ux.FixForwardError{
+			Tool:           "argus",
+			Code:           "ARGUS_POLICY_LOAD_FAILED",
+			Summary:        fmt.Sprintf("Failed to load .argusrc.yaml policy: %v", polErr),
+			RemediationCmd: "Fix syntax errors in `.argusrc.yaml` and re-run",
+			WhyOneLiner:    "Argus fails closed rather than silently bypassing malformed enterprise policy files.",
+			ExitCode:       2,
+		}
+	}
+	effThreshold := threshold
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
+	if entPolicy != nil {
+		if entPolicy.Threshold > 0 && !cmd.Flags().Changed("threshold") {
+			effThreshold = entPolicy.Threshold
+		}
+		if entPolicy.Strict && !cmd.Flags().Changed("strict") {
+			effStrict = entPolicy.Strict
+		}
+	}
+	if err := validateThreshold(effThreshold); err != nil {
+		return err
+	}
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -555,11 +594,30 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 						continue
 					}
 				}
+				if entPolicy != nil {
+					if blocked, reason := entPolicy.MatchBlocklist(dep.Name, ""); blocked {
+						results <- &model.RiskReport{
+							Package:         dep.Name,
+							Ecosystem:       targetEco,
+							ResolvedVersion: dep.Version,
+							TotalScore:      100,
+							RiskLevel:       model.RiskLevelCritical,
+							Blocked:         true,
+							Safe:            false,
+							Verdict:         model.VerdictBlock,
+							Action:          "block",
+							Penalties: []model.HeuristicFinding{
+								{RuleID: "POLICY-BLOCK", Name: "Enterprise Policy Blocklist", Points: 100, Description: reason, Triggered: true},
+							},
+						}
+						continue
+					}
+				}
 
 				var rep *model.RiskReport
 				var vErr error
 
-				if !noCache {
+				if !noCache && dep.IntegrityHash == "" && dep.GoModHash == "" {
 					if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
 						pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
 						if pingClient.Ping(ctx) == nil {
@@ -570,10 +628,10 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 				}
 
 				if rep == nil {
-					rep, vErr = vettingService.VetWithIntegrity(ctx, targetEco, dep.Name, dep.Version, dep.IntegrityHash)
+					rep, vErr = vettingService.VetLocked(ctx, targetEco, dep.Name, dep.Version, dep.IntegrityHash, dep.GoModHash)
 				}
 
-				if vErr != nil {
+				if vErr != nil || rep == nil {
 					rep = &model.RiskReport{
 						Package:         dep.Name,
 						Ecosystem:       targetEco,
@@ -590,18 +648,54 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 							},
 						},
 					}
-				} else if epvpActive {
-					if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
-						rep.Blocked = true
-						rep.Safe = false
-						rep.Verdict = model.VerdictBlock
-						rep.Action = "block"
-						if pErr != nil {
-							rep.TotalScore = 100
-							rep.RiskLevel = model.RiskLevelCritical
-							rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
-								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
-							})
+				} else {
+					if entPolicy != nil {
+						if rep.Provenance.AuthorName != "" {
+							if blocked, reason := entPolicy.MatchBlocklist(dep.Name, rep.Provenance.AuthorName); blocked {
+								rep.TotalScore = 100
+								rep.RiskLevel = model.RiskLevelCritical
+								rep.Blocked = true
+								rep.Safe = false
+								rep.Verdict = model.VerdictBlock
+								rep.Action = "block"
+								rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+									RuleID: "POLICY-BLOCK", Name: "Enterprise Policy Blocklist", Points: 100, Description: reason, Triggered: true,
+								})
+								results <- rep
+								continue
+							}
+						}
+						if !epvpActive && !reportHasNonAllowlistableVeto(rep) {
+							if allowed, reason := entPolicy.MatchAllowlist(dep.Name, ""); allowed {
+								rep.TotalScore = 0
+								rep.RiskLevel = model.RiskLevelLow
+								rep.Blocked = false
+								rep.Safe = true
+								rep.Verdict = model.VerdictAllow
+								rep.Action = "allow"
+								rep.Offsets = append(rep.Offsets, model.MitigatingOffsetFinding{
+									OffsetID:    "MO-POLICY",
+									Name:        "Enterprise Allowlist Exemption",
+									Credits:     100,
+									Description: reason,
+									Triggered:   true,
+								})
+							}
+						}
+					}
+					if epvpActive {
+						if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
+							rep.Blocked = true
+							rep.Safe = false
+							rep.Verdict = model.VerdictBlock
+							rep.Action = "block"
+							if pErr != nil {
+								rep.TotalScore = 100
+								rep.RiskLevel = model.RiskLevelCritical
+								rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
+									RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
+								})
+							}
 						}
 					}
 				}
@@ -621,10 +715,9 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	var allReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
 
-	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	for rep := range results {
 		allReports = append(allReports, rep)
-		blocked, clean := classifyBatchReportWithStrict(rep, threshold, effStrict)
+		blocked, clean := classifyBatchReportWithStrict(rep, effThreshold, effStrict)
 		switch {
 		case blocked:
 			blockedCount++
@@ -697,7 +790,7 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 	} else if sarifOutput {
 		var selected []*model.RiskReport
 		for _, rep := range allReports {
-			if shouldIncludeInBatchSARIF(rep, threshold) {
+			if shouldIncludeInBatchSARIF(rep, effThreshold) {
 				selected = append(selected, rep)
 			}
 		}
@@ -727,7 +820,7 @@ func runVetLockfile(cmd *cobra.Command, filePath string) error {
 		renderLockfileSummary(cmd.OutOrStdout(), filePath, summary.TotalScanned, cleanCount, warningCount, blockedCount, integrityReport, allReports)
 		if aivssOutput && !quietOutput {
 			for _, r := range allReports {
-				if shouldIncludeInBatchSARIF(r, threshold) {
+				if shouldIncludeInBatchSARIF(r, effThreshold) {
 					sc, sErr := output.ScoreRiskReport(r)
 					if sErr != nil {
 						return fmt.Errorf("failed to compute AIVSS v1.0 summary: %w", sErr)
@@ -1461,8 +1554,8 @@ func runVetStdin(cmd *cobra.Command) error {
 							continue
 						}
 					}
-					if !epvpActive {
-						if allowed, reason := entPolicy.MatchAllowlist(t.Name, rep.Provenance.AuthorName); allowed {
+					if !epvpActive && !reportHasNonAllowlistableVeto(rep) {
+						if allowed, reason := entPolicy.MatchAllowlist(t.Name, ""); allowed {
 							rep.TotalScore = 0
 							rep.RiskLevel = model.RiskLevelLow
 							rep.Blocked = false

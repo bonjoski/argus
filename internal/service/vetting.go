@@ -81,6 +81,12 @@ func (s *VettingService) Vet(ctx context.Context, eco model.Ecosystem, pkgName, 
 // VetWithIntegrity coordinates pre-flight verification while binding cache lookups and
 // stored verdicts to the concrete artifact IntegrityHash (ARG-04).
 func (s *VettingService) VetWithIntegrity(ctx context.Context, eco model.Ecosystem, pkgName, version, expectedIntegrity string) (*model.RiskReport, error) {
+	return s.VetLocked(ctx, eco, pkgName, version, expectedIntegrity, "")
+}
+
+// VetLocked coordinates pre-flight verification while binding both artifact zip integrity
+// and (for Go modules) /go.mod integrity without in-band string sentinels.
+func (s *VettingService) VetLocked(ctx context.Context, eco model.Ecosystem, pkgName, version, expectedZipIntegrity, expectedGoModIntegrity string) (*model.RiskReport, error) {
 	start := time.Now()
 
 	// 0. Stage -1: Offline Project Quarry SemVer Advisory Gate (active verified detached pack or embedded baseline, <0.05ms, fail-closed)
@@ -107,7 +113,7 @@ func (s *VettingService) VetWithIntegrity(ctx context.Context, eco model.Ecosyst
 			Package:         pkgName,
 			Ecosystem:       eco,
 			ResolvedVersion: version,
-			IntegrityHash:   expectedIntegrity,
+			IntegrityHash:   expectedZipIntegrity,
 			TotalScore:      100,
 			TotalPenalties:  100,
 			RiskLevel:       model.RiskLevelCritical,
@@ -120,19 +126,21 @@ func (s *VettingService) VetWithIntegrity(ctx context.Context, eco model.Ecosyst
 		}, nil
 	}
 
-	// 1. Stage 0: Cache Check (bound to expectedIntegrity when provided)
+	// 1. Stage 0: Cache Check (bound to expected zip and /go.mod hashes when provided)
 	if !s.bypassCacheRead && s.cache != nil && version != "" && version != "latest" {
-		if cachedReport, _, hit, err := s.cache.GetReportWithIntegrity(ctx, eco, pkgName, version, expectedIntegrity); err == nil && hit {
-			cloned := cloneRiskReport(cachedReport)
-			cloned.Cached = true
-			cloned.LatencyMs = time.Since(start).Milliseconds()
-			return cloned, nil
+		if cachedReport, _, hit, err := s.cache.GetReportWithIntegrity(ctx, eco, pkgName, version, expectedZipIntegrity); err == nil && hit {
+			if expectedGoModIntegrity == "" || cachedReport.Provenance.GoModIntegrityHash == expectedGoModIntegrity {
+				cloned := cloneRiskReport(cachedReport)
+				cloned.Cached = true
+				cloned.LatencyMs = time.Since(start).Milliseconds()
+				return cloned, nil
+			}
 		}
 	}
 
-	flightKey := fmt.Sprintf("%s:%s@%s#%s", eco, pkgName, version, expectedIntegrity)
+	flightKey := fmt.Sprintf("%s:%s@%s#%s#%s", eco, pkgName, version, expectedZipIntegrity, expectedGoModIntegrity)
 	shared, err, _ := s.flight.Do(flightKey, func() (*model.RiskReport, error) {
-		return s.vetUncached(ctx, start, eco, pkgName, version, expectedIntegrity)
+		return s.vetUncached(ctx, start, eco, pkgName, version, expectedZipIntegrity, expectedGoModIntegrity)
 	})
 	if err != nil {
 		return nil, err
@@ -140,7 +148,7 @@ func (s *VettingService) VetWithIntegrity(ctx context.Context, eco model.Ecosyst
 	return cloneRiskReport(shared), nil
 }
 
-func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco model.Ecosystem, pkgName, version, expectedIntegrity string) (*model.RiskReport, error) {
+func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco model.Ecosystem, pkgName, version, expectedZipIntegrity, expectedGoModIntegrity string) (*model.RiskReport, error) {
 	adapter, ok := s.adapters[eco]
 	if !ok {
 		return nil, fmt.Errorf("unsupported ecosystem: %s", eco)
@@ -152,9 +160,21 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 		return nil, fmt.Errorf("registry resolution failed: %w", err)
 	}
 
-	if expectedIntegrity != "" && prov.IntegrityHash != "" && eco != model.EcosystemPyPI && prov.IntegrityHash != expectedIntegrity {
-		return nil, fmt.Errorf("package %s@%s integrity mismatch: expected %s, registry reported %s",
-			pkgName, prov.ResolvedVersion, expectedIntegrity, prov.IntegrityHash)
+	if eco != model.EcosystemPyPI {
+		if expectedZipIntegrity != "" && prov.IntegrityHash != "" && prov.IntegrityHash != expectedZipIntegrity {
+			return nil, fmt.Errorf("package %s@%s integrity mismatch: expected %s, registry reported %s",
+				pkgName, prov.ResolvedVersion, expectedZipIntegrity, prov.IntegrityHash)
+		}
+		if expectedGoModIntegrity != "" && eco == model.EcosystemGo {
+			if prov.GoModIntegrityHash == "" {
+				return nil, fmt.Errorf("package %s@%s go.mod integrity unavailable from checksum DB (fail-closed)",
+					pkgName, prov.ResolvedVersion)
+			}
+			if prov.GoModIntegrityHash != expectedGoModIntegrity {
+				return nil, fmt.Errorf("package %s@%s go.mod integrity mismatch: expected %s, registry reported %s",
+					pkgName, prov.ResolvedVersion, expectedGoModIntegrity, prov.GoModIntegrityHash)
+			}
+		}
 	}
 
 	// 3. Stage 2: Fan-Out Parallel Probes (VCS Verification & Pre-Flight AST Inspection)

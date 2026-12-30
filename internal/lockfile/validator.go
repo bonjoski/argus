@@ -194,48 +194,27 @@ func ParseCargoLock(content []byte) ([]PinnedDependency, error) {
 	return results, nil
 }
 
-// ParseGoSum parses a go.sum file.
+// ParseGoSum parses a go.sum file via GoSumParser so validation and vetting stay aligned.
 func ParseGoSum(content []byte) ([]PinnedDependency, error) {
-	scanner := bufio.NewScanner(bytes.NewReader(content))
-	var results []PinnedDependency
-	seen := make(map[string]bool)
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "//") {
-			continue
+	deps, err := (&GoSumParser{}).Parse(bytes.NewReader(content))
+	if err != nil {
+		return nil, err
+	}
+	results := make([]PinnedDependency, 0, len(deps))
+	for _, dep := range deps {
+		integrity := dep.IntegrityHash
+		if integrity == "" {
+			integrity = dep.GoModHash
 		}
-
-		parts := strings.Fields(line)
-		if len(parts) < 3 {
-			continue
-		}
-
-		mod := parts[0]
-		ver := parts[1]
-		hash := parts[2]
-
-		verClean := strings.TrimSuffix(ver, "/go.mod")
-		key := fmt.Sprintf("%s@%s", mod, verClean)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-
 		results = append(results, PinnedDependency{
 			Ref: PackageRef{
 				Ecosystem: "golang",
-				Name:      mod,
-				Version:   verClean,
+				Name:      dep.Name,
+				Version:   dep.Version,
 			},
-			Integrity: hash,
+			Integrity: integrity,
 		})
 	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error scanning go.sum: %w", err)
-	}
-
 	return results, nil
 }
 
@@ -310,13 +289,17 @@ func (v *LockfileValidator) AuditLockedDependencies(deps []LockedDependency) *Lo
 		if dep.Ecosystem == model.EcosystemGo {
 			ecoStr = "golang"
 		}
+		integrity := dep.IntegrityHash
+		if integrity == "" {
+			integrity = dep.GoModHash
+		}
 		pinned = append(pinned, PinnedDependency{
 			Ref: PackageRef{
 				Ecosystem: ecoStr,
 				Name:      dep.Name,
 				Version:   dep.Version,
 			},
-			Integrity: dep.IntegrityHash,
+			Integrity: integrity,
 		})
 	}
 	return v.AuditDependencies(pinned)

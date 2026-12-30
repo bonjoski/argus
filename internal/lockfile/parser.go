@@ -15,6 +15,8 @@ type LockedDependency struct {
 	Version       string          `json:"version"`
 	Ecosystem     model.Ecosystem `json:"ecosystem"`
 	IntegrityHash string          `json:"integrity_hash,omitempty"`
+	GoModHash     string          `json:"go_mod_hash,omitempty"`
+	GoModOnly     bool            `json:"go_mod_only,omitempty"`
 	IsTransitive  bool            `json:"is_transitive"`
 	Parent        string          `json:"parent,omitempty"`
 }

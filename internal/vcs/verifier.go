@@ -116,6 +116,51 @@ func sanitizeGitTagVersion(raw string) (string, bool) {
 	return s, true
 }
 
+func sanitizeGoTagVersion(raw string) (string, bool) {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x20 || c == 0x7f {
+			return "", false
+		}
+	}
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSuffix(s, "+incompatible")
+	if s == "" || len(s) > 64 || strings.Contains(s, "..") || strings.ContainsAny(s, "/\\") {
+		return "", false
+	}
+	if strings.HasPrefix(s, "v") || strings.HasPrefix(s, "V") {
+		s = s[1:]
+	}
+	if s == "" || s == "." || strings.HasPrefix(s, "v") || strings.HasPrefix(s, "V") || !safeGitTagVersionRe.MatchString(s) {
+		return "", false
+	}
+	return "v" + s, true
+}
+
+func goModuleBaseAndMajor(modPath string) (base, major string) {
+	idx := strings.LastIndexByte(modPath, '/')
+	if idx <= 0 || idx+1 >= len(modPath) {
+		return modPath, ""
+	}
+	last := modPath[idx+1:]
+	if len(last) < 2 || last[0] != 'v' {
+		return modPath, ""
+	}
+	digits := last[1:]
+	if digits[0] < '1' || digits[0] > '9' {
+		return modPath, ""
+	}
+	for i := 1; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return modPath, ""
+		}
+	}
+	if digits == "1" {
+		return modPath, ""
+	}
+	return modPath[:idx], last
+}
+
 func escapeRelPath(relPath string) string {
 	parts := strings.Split(relPath, "/")
 	for i, p := range parts {
@@ -245,7 +290,7 @@ func (v *HTTPVerifier) VerifyWithOptions(ctx context.Context, eco model.Ecosyste
 	case http.StatusOK:
 		// Repository exists, but NEVER grant VCSStatusVerified (-25 pts) unless a matching manifest is found!
 		return v.verifyManifests(ctx, eco, pkgName, opts, result, "", func(ref, relPath string) string {
-			return fmt.Sprintf("%s/raw/%s/%s", result.RepoURL, url.PathEscape(ref), escapeRelPath(relPath))
+			return fmt.Sprintf("%s/raw/%s/%s", result.RepoURL, escapeRelPath(ref), escapeRelPath(relPath))
 		}), nil
 	default:
 		result.Status = model.VCSStatusInconclusive
@@ -303,7 +348,7 @@ func (v *HTTPVerifier) verifyGitHub(ctx context.Context, eco model.Ecosystem, pk
 	// Perform strict Reciprocal Linkage Check (never grant VCSStatusVerified without a matching manifest!)
 	return v.verifyManifests(ctx, eco, pkgName, opts, result, token, func(ref, relPath string) string {
 		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
-			url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref), escapeRelPath(relPath))
+			url.PathEscape(owner), url.PathEscape(repo), escapeRelPath(ref), escapeRelPath(relPath))
 	}), nil
 }
 
@@ -337,7 +382,7 @@ func (v *HTTPVerifier) verifyGitLab(ctx context.Context, eco model.Ecosystem, pk
 
 	return v.verifyManifests(ctx, eco, pkgName, opts, result, "", func(ref, relPath string) string {
 		return fmt.Sprintf("https://gitlab.com/%s/%s/-/raw/%s/%s",
-			url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref), escapeRelPath(relPath))
+			url.PathEscape(owner), url.PathEscape(repo), escapeRelPath(ref), escapeRelPath(relPath))
 	}), nil
 }
 
@@ -385,7 +430,10 @@ func (v *HTTPVerifier) verifyManifests(
 		return result
 	}
 
-	// 2. Non-npm ecosystems fail closed on root mismatch.
+	// 2. Go multi-module and major-version verification; other non-npm ecosystems fail closed.
+	if eco == model.EcosystemGo {
+		return v.verifyGoManifests(ctx, pkgName, rootName, opts, result, token, rawURLForRefAndPath)
+	}
 	if eco != model.EcosystemNPM {
 		result.Status = model.VCSStatusMismatch
 		return result
@@ -474,6 +522,97 @@ func (v *HTTPVerifier) verifyManifests(
 	return result
 }
 
+func (v *HTTPVerifier) verifyGoManifests(
+	ctx context.Context,
+	pkgName string,
+	rootName string,
+	opts VerifyOptions,
+	result *VCSResult,
+	token string,
+	rawURLForRefAndPath func(ref, relPath string) string,
+) *VCSResult {
+	rootBase, _ := goModuleBaseAndMajor(rootName)
+	pkgBase, pkgMajor := goModuleBaseAndMajor(pkgName)
+	rootPrefix := rootBase + "/"
+
+	var subNoMajor string
+	hasSubNoMajor := false
+	if rootBase != "" && strings.HasPrefix(pkgBase, rootPrefix) && len(pkgBase) > len(rootPrefix) {
+		rawSubNoMajor := pkgBase[len(rootPrefix):]
+		if clean, ok := sanitizeRepoSubpath(rawSubNoMajor); ok && !isNonPublishableDir(clean) {
+			subNoMajor = clean
+			hasSubNoMajor = true
+		}
+	}
+
+	// Probe 1: Go sub-module or major-version subdir at HEAD.
+	probeHEAD := func(sub string) (done bool) {
+		subURL := rawURLForRefAndPath("HEAD", sub+"/go.mod")
+		body, status, err := v.fetchManifestBody(ctx, subURL, token)
+		if err != nil || (status != http.StatusOK && status != http.StatusNotFound) {
+			result.Status = model.VCSStatusInconclusive
+			result.Degraded = true
+			return true
+		}
+		if status == http.StatusOK {
+			if matched, foundName, found := matchManifestBody(model.EcosystemGo, pkgName, body); found && matched {
+				result.ManifestName = foundName
+				result.Status = model.VCSStatusVerified
+				return true
+			}
+		}
+		return false
+	}
+
+	if rootBase != "" && strings.HasPrefix(pkgName, rootPrefix) && len(pkgName) > len(rootPrefix) {
+		rawSub := pkgName[len(rootPrefix):]
+		if sub, ok := sanitizeRepoSubpath(rawSub); ok && !isNonPublishableDir(sub) {
+			if probeHEAD(sub) {
+				return result
+			}
+		}
+	}
+	if pkgMajor != "" && hasSubNoMajor {
+		if probeHEAD(subNoMajor) {
+			return result
+		}
+	}
+
+	// Probe 2: Go exact release-tag fallback for major-version drift or module-path migration at HEAD
+	// (downgraded to INCONCLUSIVE: no HR-05B, no unearned MO-03 credit).
+	probeTag := func(ref, relPath string) (done bool) {
+		tagURL := rawURLForRefAndPath(ref, relPath)
+		body, status, err := v.fetchManifestBody(ctx, tagURL, token)
+		if err != nil || (status != http.StatusOK && status != http.StatusNotFound) {
+			result.Status = model.VCSStatusInconclusive
+			result.Degraded = true
+			return true
+		}
+		if status == http.StatusOK {
+			if matched, foundName, found := matchManifestBody(model.EcosystemGo, pkgName, body); found && matched {
+				result.ManifestName = foundName
+				result.Status = model.VCSStatusInconclusive
+				return true
+			}
+		}
+		return false
+	}
+
+	if tagVer, ok := sanitizeGoTagVersion(opts.Version); ok {
+		if hasSubNoMajor {
+			if probeTag(subNoMajor+"/"+tagVer, subNoMajor+"/go.mod") {
+				return result
+			}
+		}
+		if probeTag(tagVer, "go.mod") {
+			return result
+		}
+	}
+
+	result.Status = model.VCSStatusMismatch
+	return result
+}
+
 func unscopedNPMName(pkgName string) string {
 	if strings.HasPrefix(pkgName, "@") {
 		if idx := strings.IndexByte(pkgName, '/'); idx >= 0 && idx+1 < len(pkgName) {
@@ -502,7 +641,7 @@ func isStagedNameLinked(candidateName, pkgName, owner, repo string) bool {
 func isNonPublishableDir(dir string) bool {
 	for _, seg := range strings.Split(dir, "/") {
 		switch strings.ToLower(seg) {
-		case "examples", "example", "test", "tests", "__tests__", "fixtures", "fixture", "__fixtures__",
+		case "examples", "example", "test", "tests", "__tests__", "testdata", "fixtures", "fixture", "__fixtures__",
 			"docs", "doc", "benchmarks", "benchmark", "scripts", "tools", "demo", "demos":
 			return true
 		}
@@ -746,7 +885,7 @@ func matchManifestBody(eco model.Ecosystem, pkgName string, body []byte) (matche
 		matches := re.FindSubmatch(body)
 		if len(matches) > 1 {
 			foundMod := string(matches[1])
-			return strings.EqualFold(foundMod, pkgName), foundMod, true
+			return foundMod == pkgName, foundMod, true
 		}
 	case model.EcosystemMaven:
 		re := regexp.MustCompile(`(?s)<artifactId>\s*([^<\s]+)\s*</artifactId>`)

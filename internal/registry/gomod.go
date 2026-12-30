@@ -171,7 +171,7 @@ func (a *GoModAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 	}
 
 	// 3. Query Checksum Database (sum.golang.org)
-	prov.InGoChecksumDB, prov.IntegrityHash = a.lookupChecksumDB(ctx, pkgName, targetVersion)
+	prov.InGoChecksumDB, prov.IntegrityHash, prov.GoModIntegrityHash = a.lookupChecksumDB(ctx, pkgName, targetVersion)
 
 	// 4. Resolve VCS Repository URL and Author
 	prov.RepositoryURL, prov.AuthorName = a.resolveVCS(ctx, pkgName)
@@ -179,43 +179,52 @@ func (a *GoModAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 	return prov, "", nil
 }
 
-// lookupChecksumDB queries sum.golang.org/lookup/{module}@{version} to verify cryptographic inclusion.
-func (a *GoModAdapter) lookupChecksumDB(ctx context.Context, module, version string) (bool, string) {
+// lookupChecksumDB queries sum.golang.org/lookup/{module}@{version} to verify cryptographic inclusion
+// and extracts both the module zip hash and the /go.mod hash.
+func (a *GoModAdapter) lookupChecksumDB(ctx context.Context, module, version string) (bool, string, string) {
 	lookupURL := fmt.Sprintf("%s/lookup/%s@%s", a.sumURL, escapeModulePath(module), escapeModulePath(version))
 	req, err := http.NewRequestWithContext(ctx, "GET", lookupURL, nil)
 	if err != nil {
-		return false, ""
+		return false, "", ""
 	}
 	req.Header.Set("User-Agent", "Argus/1.0")
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return false, ""
+		return false, "", ""
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return false, ""
+		return false, "", ""
 	}
 
 	body, err := readBoundedResponse(resp.Body, 64*1024)
 	if err != nil {
-		return false, ""
+		return false, "", ""
 	}
 
-	// Extract go.sum entry hash
+	// Extract both module zip and /go.mod entry hashes
 	scanner := bufio.NewScanner(strings.NewReader(string(body)))
-	var integrityHash string
+	var zipHash, goModHash string
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		parts := strings.Fields(line)
-		if len(parts) >= 3 && !strings.Contains(parts[1], "/go.mod") {
-			integrityHash = parts[2]
+		if len(parts) < 3 || parts[0] != module {
+			continue
+		}
+		switch parts[1] {
+		case version + "/go.mod":
+			goModHash = parts[2]
+		case version:
+			zipHash = parts[2]
+		}
+		if zipHash != "" && goModHash != "" {
 			break
 		}
 	}
 
-	return true, integrityHash
+	return true, zipHash, goModHash
 }
 
 // resolveVCS extracts repository URL and maintainer author from module name or vanity import meta tags.

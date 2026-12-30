@@ -49,7 +49,7 @@ func TestAdversarial_ARG04_DegradedSubProbeNotCachedAndIntegrityBound(t *testing
 	if err != nil {
 		t.Fatalf("NewSQLiteStore failed: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	fi, err := os.Lstat(dbPath)
 	if err != nil {
@@ -122,7 +122,7 @@ func TestVettingService_DoesNotCacheDegradedDownloadsWarn50(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cache open: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	recentAuthor := time.Now().Add(-5 * 24 * time.Hour)
 	adapter := &stubAdapter{
@@ -165,7 +165,7 @@ func TestVettingService_BypassCacheReadWritesThrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Seed a stale BLOCK report for npm:stale-pkg@2.3.3.
 	stale := &model.RiskReport{
@@ -225,5 +225,83 @@ func TestVettingService_BypassCacheReadWritesThrough(t *testing.T) {
 	}
 	if !gotAfter.Cached || gotAfter.Blocked || gotAfter.TotalScore >= 50 {
 		t.Fatalf("expected cached fresh ALLOW after write-through, got cached=%v blocked=%v score=%d", gotAfter.Cached, gotAfter.Blocked, gotAfter.TotalScore)
+	}
+}
+
+type goStubAdapter struct {
+	calls atomic.Int64
+	prov  *model.PackageProvenance
+}
+
+func (a *goStubAdapter) Ecosystem() model.Ecosystem { return model.EcosystemGo }
+func (a *goStubAdapter) FetchProvenance(_ context.Context, _, _ string) (*model.PackageProvenance, string, error) {
+	a.calls.Add(1)
+	cp := *a.prov
+	return &cp, "etag-go", nil
+}
+
+func TestVettingService_GoModOnlyIntegrityVerification(t *testing.T) {
+	store, err := cache.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	adapter := &goStubAdapter{
+		prov: &model.PackageProvenance{
+			Name:               "github.com/google/go-cmp",
+			Ecosystem:          model.EcosystemGo,
+			ResolvedVersion:    "v0.5.2",
+			IntegrityHash:      "h1:zip-hash-good=",
+			GoModIntegrityHash: "h1:gomod-hash-good=",
+			FirstReleaseDate:   time.Now().Add(-400 * 24 * time.Hour),
+			LatestReleaseDate:  time.Now().Add(-30 * 24 * time.Hour),
+			TotalReleases:      10,
+			InGoChecksumDB:     true,
+			VCSStatus:          model.VCSStatusVerified,
+		},
+	}
+	svc := NewVettingService(store, []registry.Adapter{adapter}, nil, heuristics.DefaultEngine(), time.Hour)
+	ctx := context.Background()
+
+	// 1. Typed VetLocked with GoModOnly matches GoModIntegrityHash and populates cache
+	rep, err := svc.VetLocked(ctx, model.EcosystemGo, "github.com/google/go-cmp", "v0.5.2", "", "h1:gomod-hash-good=")
+	if err != nil || rep.Cached {
+		t.Fatalf("expected uncached match on GoModOnly VetLocked, got cached=%v err=%v", rep != nil && rep.Cached, err)
+	}
+	// 2. Second GoModOnly lookup hits SQLite cache (zero extra upstream fetch)
+	rep2, err := svc.VetLocked(ctx, model.EcosystemGo, "github.com/google/go-cmp", "v0.5.2", "", "h1:gomod-hash-good=")
+	if err != nil || !rep2.Cached || adapter.calls.Load() != 1 {
+		t.Fatalf("expected SQLite cache hit for GoModOnly (calls=1), got cached=%v calls=%d err=%v", rep2 != nil && rep2.Cached, adapter.calls.Load(), err)
+	}
+	// 3. Both zip and go.mod hashes match -> cache hit
+	if rep3, err := svc.VetLocked(ctx, model.EcosystemGo, "github.com/google/go-cmp", "v0.5.2", "h1:zip-hash-good=", "h1:gomod-hash-good="); err != nil || !rep3.Cached {
+		t.Fatalf("expected cache hit when both zip and go.mod hashes match, got cached=%v err=%v", rep3 != nil && rep3.Cached, err)
+	}
+	// 4. Tampered go.mod hash -> cache miss + fails closed
+	if _, err := svc.VetLocked(ctx, model.EcosystemGo, "github.com/google/go-cmp", "v0.5.2", "", "h1:gomod-tampered="); err == nil {
+		t.Fatalf("SECURITY BYPASS: tampered go.mod hash must fail closed")
+	}
+	// 5. Raw go.mod hash passed as zip hash -> fails closed against zip IntegrityHash
+	if _, err := svc.VetLocked(ctx, model.EcosystemGo, "github.com/google/go-cmp", "v0.5.2", "h1:gomod-hash-good=", ""); err == nil {
+		t.Fatalf("SECURITY BYPASS: go.mod hash passed as zip hash must fail closed")
+	}
+	// 6. Missing GoModIntegrityHash from checksum DB -> fails closed
+	missingAdapter := &goStubAdapter{
+		prov: &model.PackageProvenance{
+			Name:              "github.com/google/no-gomod",
+			Ecosystem:         model.EcosystemGo,
+			ResolvedVersion:   "v0.1.0",
+			IntegrityHash:     "h1:zip-only=",
+			FirstReleaseDate:  time.Now().Add(-400 * 24 * time.Hour),
+			LatestReleaseDate: time.Now().Add(-30 * 24 * time.Hour),
+			TotalReleases:     5,
+			InGoChecksumDB:    true,
+			VCSStatus:         model.VCSStatusVerified,
+		},
+	}
+	missingSvc := NewVettingService(nil, []registry.Adapter{missingAdapter}, nil, heuristics.DefaultEngine(), time.Hour)
+	if _, err := missingSvc.VetLocked(ctx, model.EcosystemGo, "github.com/google/no-gomod", "v0.1.0", "", "h1:anything="); err == nil {
+		t.Fatalf("SECURITY BYPASS: missing GoModIntegrityHash must fail closed")
 	}
 }

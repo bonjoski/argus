@@ -174,6 +174,42 @@ golang.org/x/sync v0.3.0/go.mod h1:FEe...=
 	if deps[0].IntegrityHash != "h1:4+TMb2Wus253d8C2D8o6y6...=" {
 		t.Errorf("expected module code hash, got %s", deps[0].IntegrityHash)
 	}
+	if deps[0].GoModOnly {
+		t.Errorf("expected GoModOnly=false when zip hash present")
+	}
+}
+
+func TestGoSumParser_GoModOnlyAndLineOrder(t *testing.T) {
+	goSum := `github.com/google/go-cmp v0.5.2/go.mod h1:v8dTdLbMG2kIc/vJvl+f65V22dbkXbowE6jgT/gNBxE=
+golang.org/x/mod v0.17.0/go.mod h1:modOnlyFirst=
+golang.org/x/mod v0.17.0 h1:zipSecond=
+`
+	parser := &GoSumParser{}
+	deps, err := parser.Parse(strings.NewReader(goSum))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(deps) != 2 {
+		t.Fatalf("expected 2 deps, got %d", len(deps))
+	}
+	if !deps[0].GoModOnly || deps[0].IntegrityHash != "" || deps[0].GoModHash != "h1:v8dTdLbMG2kIc/vJvl+f65V22dbkXbowE6jgT/gNBxE=" {
+		t.Errorf("expected go-cmp v0.5.2 to be GoModOnly with GoModHash and empty IntegrityHash, got %+v", deps[0])
+	}
+	if deps[1].GoModOnly || deps[1].IntegrityHash != "h1:zipSecond=" || deps[1].GoModHash != "h1:modOnlyFirst=" {
+		t.Errorf("expected x/mod v0.17.0 to retain both zip and go.mod hashes with GoModOnly=false, got %+v", deps[1])
+	}
+	// Reject non-h1: hashes (prevents gomod: prefix smuggling)
+	if _, err := parser.Parse(strings.NewReader("github.com/google/go-cmp v0.5.2 gomod:h1:fake=\n")); err == nil {
+		t.Errorf("expected error for non-h1: go.sum hash")
+	}
+	// Reject conflicting duplicate zip hashes
+	if _, err := parser.Parse(strings.NewReader("github.com/a/b v1.0.0 h1:first=\ngithub.com/a/b v1.0.0 h1:second=\n")); err == nil {
+		t.Errorf("expected error for conflicting duplicate zip go.sum hashes")
+	}
+	// Reject conflicting duplicate /go.mod hashes
+	if _, err := parser.Parse(strings.NewReader("github.com/a/b v1.0.0/go.mod h1:first=\ngithub.com/a/b v1.0.0/go.mod h1:second=\n")); err == nil {
+		t.Errorf("expected error for conflicting duplicate /go.mod go.sum hashes")
+	}
 }
 
 func TestNuGetLockParser(t *testing.T) {

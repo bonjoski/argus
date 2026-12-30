@@ -60,6 +60,9 @@ func TestGoModAdapter_LatestVersion(t *testing.T) {
 	if prov.IntegrityHash != "h1:4+TMb2Wus253d8C2D8o6y6..." {
 		t.Errorf("expected integrity hash h1:4+TMb2Wus253d8C2D8o6y6..., got %s", prov.IntegrityHash)
 	}
+	if prov.GoModIntegrityHash != "h1:O5yW..." {
+		t.Errorf("expected go.mod integrity hash h1:O5yW..., got %s", prov.GoModIntegrityHash)
+	}
 	if prov.RepositoryURL != "https://github.com/gin-gonic/gin" {
 		t.Errorf("expected repo https://github.com/gin-gonic/gin, got %s", prov.RepositoryURL)
 	}
