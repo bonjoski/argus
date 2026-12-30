@@ -19,10 +19,10 @@ import (
 )
 
 type VettingService struct {
-	cache      cache.Store
-	adapters   map[model.Ecosystem]registry.Adapter
-	vcs        vcs.Verifier
-	sigstore   sigstore.Verifier
+	cache           cache.Store
+	adapters        map[model.Ecosystem]registry.Adapter
+	vcs             vcs.Verifier
+	sigstore        sigstore.Verifier
 	evaluator       heuristics.Evaluator
 	defaultTTL      time.Duration
 	bypassCacheRead bool

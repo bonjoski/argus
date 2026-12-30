@@ -63,7 +63,7 @@ func (e *PolicyError) Unwrap() error {
 var embeddedManifest []byte
 
 var (
-	reScopePattern = regexp.MustCompile(`^(@[A-Za-z0-9._-]+/[A-Za-z0-9._*-]+|[A-Za-z0-9._-]+/\*)$`)
+	reScopePattern       = regexp.MustCompile(`^(@[A-Za-z0-9._-]+/[A-Za-z0-9._*-]+|[A-Za-z0-9._-]+/\*)$`)
 	validPackageManagers = map[string]struct{}{
 		"npm": {}, "pnpm": {}, "yarn": {}, "bun": {},
 		"pip": {}, "uv": {}, "cargo": {}, "go": {},

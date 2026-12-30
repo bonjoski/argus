@@ -161,11 +161,11 @@ func TestHeadlessConcurrency_N8NoPrompts(t *testing.T) {
 func TestFixForwardRender_InvalidCodeAndUsageErrHint(t *testing.T) {
 	var emptyBuf bytes.Buffer
 	ffe := &FixForwardError{
-		Tool:        "argus",
-		Code:        "",
-		Summary:     "Failed",
-		DeepWhy:     "Details",
-		ExitCode:    1,
+		Tool:     "argus",
+		Code:     "",
+		Summary:  "Failed",
+		DeepWhy:  "Details",
+		ExitCode: 1,
 	}
 	if err := ffe.Render(&emptyBuf, false, false); err != nil {
 		t.Fatal(err)
