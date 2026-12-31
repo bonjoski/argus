@@ -271,7 +271,7 @@ func TestAdversarial_PackageJSONMarshalIndentBomb(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gzip open: %v", err)
 	}
-	defer gzr.Close()
+	defer func() { _ = gzr.Close() }()
 	tr := tar.NewReader(gzr)
 	hdr, err := tr.Next()
 	if err != nil {
@@ -499,5 +499,97 @@ func TestAdversarial_TarOverheadCapMatchesContract(t *testing.T) {
 	_ = gw.Close()
 	if _, err := sanitizer.NeutralizeBytes(buf.Bytes(), "overhead.tgz"); !errors.Is(err, sanitizer.ErrArchiveSizeExceeded) {
 		t.Fatalf("expected ErrArchiveSizeExceeded for 17 MiB metadata overhead, got %v", err)
+	}
+}
+
+func TestAdversarial_SparseTarOverheadAccounting(t *testing.T) {
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatalf("gzip writer: %v", err)
+	}
+	tw := tar.NewWriter(gw)
+	// Write a 32 MiB logical sparse file with 0 physical payload bytes.
+	if err := tw.WriteHeader(&tar.Header{
+		Name:   "sparse.bin",
+		Mode:   0644,
+		Size:   0,
+		Format: tar.FormatPAX,
+		PAXRecords: map[string]string{
+			"GNU.sparse.major":    "1",
+			"GNU.sparse.minor":    "0",
+			"GNU.sparse.name":     "sparse.bin",
+			"GNU.sparse.realsize": "33554432",
+			"GNU.sparse.map":      "33554432,0",
+		},
+	}); err != nil {
+		t.Fatalf("write sparse header: %v", err)
+	}
+	// Follow with 17 MiB of PAX metadata (> 16 MiB maxTarStreamOverhead).
+	// Logical sparse size must not subsidize subsequent metadata overhead.
+	paxPayload := []byte("524288 comment=" + strings.Repeat("b", 512*1024-16) + "\n")
+	for i := 0; i < 34; i++ {
+		writeRawPAXHeader(t, gw, paxPayload)
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+
+	if _, err := sanitizer.NeutralizeBytes(buf.Bytes(), "sparse-overhead.tgz"); !errors.Is(err, sanitizer.ErrArchiveSizeExceeded) {
+		t.Fatalf("expected ErrArchiveSizeExceeded for sparse tar + 17 MiB metadata, got %v", err)
+	}
+}
+
+func TestAdversarial_PackageJSONHTMLEscapeExpansion(t *testing.T) {
+	// 10 MiB of '<', '>', '&' would expand to ~60 MiB (> 32 MiB MaxArchiveEntryBytes)
+	// if json.Marshal HTML-escaped them to \u003c/\u003e/\u0026.
+	htmlPayload := strings.Repeat("<>&", 3_500_000)
+	pkgJSON := `{"name":"html-test","version":"1.0.0","description":"` + htmlPayload + `","scripts":{"postinstall":"echo pwn"}}`
+
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatalf("gzip writer: %v", err)
+	}
+	tw := tar.NewWriter(gw)
+	if wErr := tw.WriteHeader(&tar.Header{
+		Name: "package/package.json",
+		Mode: 0644,
+		Size: int64(len(pkgJSON)),
+	}); wErr != nil {
+		t.Fatalf("write header: %v", wErr)
+	}
+	if _, wErr := tw.Write([]byte(pkgJSON)); wErr != nil {
+		t.Fatalf("write body: %v", wErr)
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+
+	res, err := sanitizer.NeutralizeBytes(buf.Bytes(), "html-pkg.tgz")
+	if err != nil {
+		t.Fatalf("NeutralizeBytes failed: %v", err)
+	}
+	if len(res.StrippedHooks) != 1 || res.StrippedHooks[0].Hook != "postinstall" {
+		t.Fatalf("expected postinstall hook stripped, got %+v", res.StrippedHooks)
+	}
+
+	gzr, err := gzip.NewReader(bytes.NewReader(res.Data))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer func() { _ = gzr.Close() }()
+	tr := tar.NewReader(gzr)
+	hdr, err := tr.Next()
+	if err != nil {
+		t.Fatalf("tar next: %v", err)
+	}
+	if hdr.Size > sanitizer.MaxArchiveEntryBytes {
+		t.Fatalf("neutralized package.json expanded to %d bytes (> %d)", hdr.Size, sanitizer.MaxArchiveEntryBytes)
+	}
+	outBytes, err := io.ReadAll(tr)
+	if err != nil {
+		t.Fatalf("read neutralized package.json: %v", err)
+	}
+	if bytes.Contains(outBytes, []byte(`\u003c`)) || !bytes.Contains(outBytes, []byte("<>&")) {
+		t.Fatalf("expected unescaped HTML characters in neutralized package.json")
 	}
 }

@@ -169,9 +169,10 @@ func NeutralizeBytes(data []byte, filename string, opts ...Option) (*NeutralizeR
 	return res, nil
 }
 
-// NeutralizeFile reads an archive file from srcPath, neutralizes it, and writes the clean archive to dstPath.
-func NeutralizeFile(srcPath, dstPath string, opts ...Option) (*NeutralizeResult, error) {
-	f, err := os.Open(srcPath)
+// ReadRawArchiveBounded opens srcPath without following symlinks or blocking on FIFOs,
+// verifies it is a regular file within MaxRawArchiveBytes, and reads its bounded contents.
+func ReadRawArchiveBounded(srcPath string) ([]byte, error) {
+	f, err := openRegularFileNoFollow(srcPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read source archive %s: %w", srcPath, err)
 	}
@@ -190,6 +191,15 @@ func NeutralizeFile(srcPath, dstPath string, opts ...Option) (*NeutralizeResult,
 	data, err := readEntryBounded(f, MaxRawArchiveBytes, srcPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read source archive %s: %w", srcPath, err)
+	}
+	return data, nil
+}
+
+// NeutralizeFile reads an archive file from srcPath, neutralizes it, and writes the clean archive to dstPath.
+func NeutralizeFile(srcPath, dstPath string, opts ...Option) (*NeutralizeResult, error) {
+	data, err := ReadRawArchiveBounded(srcPath)
+	if err != nil {
+		return nil, err
 	}
 
 	res, err := NeutralizeBytes(data, srcPath, opts...)
@@ -235,6 +245,7 @@ func neutralizeTarReader(r io.Reader, opt *Options, compressGzip bool) (*Neutral
 	var tw *tar.Writer
 	var gw *gzip.Writer
 	var totalBytes int64
+	var physicalPayloadBytes int64
 	var outputBytes int64
 	var entryCount int
 
@@ -247,7 +258,7 @@ func neutralizeTarReader(r io.Reader, opt *Options, compressGzip bool) (*Neutral
 
 	for {
 		header, err := tr.Next()
-		if cr.n > maxStreamBytes || cr.n-totalBytes > maxTarStreamOverhead {
+		if cr.n > maxStreamBytes || cr.n-physicalPayloadBytes > maxTarStreamOverhead {
 			return nil, fmt.Errorf("%w: decompressed tar stream metadata/size exceeds allowed bounds", ErrArchiveSizeExceeded)
 		}
 		if err == io.EOF {
@@ -274,8 +285,10 @@ func neutralizeTarReader(r io.Reader, opt *Options, compressGzip bool) (*Neutral
 			if header.Size < 0 || header.Size > entryLimit {
 				return nil, fmt.Errorf("%w: tar entry %s declares %d bytes (limit %d)", ErrArchiveSizeExceeded, header.Name, header.Size, entryLimit)
 			}
+			prePayload := cr.n
 			content, err := readEntryBounded(tr, entryLimit, header.Name)
-			if cr.n > maxStreamBytes {
+			physicalPayloadBytes += cr.n - prePayload
+			if cr.n > maxStreamBytes || cr.n-physicalPayloadBytes > maxTarStreamOverhead {
 				return nil, fmt.Errorf("%w: decompressed tar stream exceeds %d bytes", ErrArchiveSizeExceeded, maxStreamBytes)
 			}
 			if err != nil {
@@ -495,12 +508,14 @@ func neutralizePackageJSON(raw []byte, filename string, hooksToStrip []string) (
 
 	pkg["scripts"] = scripts
 
-	out, err := json.Marshal(pkg)
-	if err != nil {
+	var outBuf bytes.Buffer
+	outBuf.Grow(len(raw))
+	enc := json.NewEncoder(&outBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(pkg); err != nil {
 		return raw, nil
 	}
-	out = append(out, '\n')
-	return out, stripped
+	return outBuf.Bytes(), stripped
 }
 
 var dangerousExecutionRegex = regexp.MustCompile(`(?i)(?:child_process|execSync|spawnSync|\bos\.system\b|subprocess\.(?:Popen|run|call|check_output)|Runtime\.getRuntime\(\)\.exec|curl\s+-[sS]|wget\s+-q|nc\s+-[elp]|/dev/tcp/|eval\s*\(|Function\s*\([^)]*\)\s*\(|exec\s*\(\s*(?:base64|b64decode|codecs\.decode)|String\.fromCharCode|Buffer\.from\([^)]*['"]hex['"]\)|__import__\s*\(\s*['"]os['"]\))`)

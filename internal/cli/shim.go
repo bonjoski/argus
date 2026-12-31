@@ -148,13 +148,15 @@ func newShimExecCmd() *cobra.Command {
 }
 
 func runShimExec(cmd *cobra.Command, args []string) error {
+	errOut := cmd.ErrOrStderr()
+	out := cmd.OutOrStdout()
 	tool := args[0]
 	toolArgs := args[1:]
 
 	epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
 	if envErr != nil {
-		fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: BONJOSKI_POLICY_ARGUS invalid: %s\n", ux.SanitizeSingleLine(envErr.Error()))
-		os.Exit(10)
+		_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: BONJOSKI_POLICY_ARGUS invalid: %s\n", ux.SanitizeSingleLine(envErr.Error()))
+		return &cliExitError{code: 10}
 	}
 
 	shimDir, err := getTargetShimDir()
@@ -171,8 +173,8 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 	eco, targets, isInstall := shim.ExtractTargets(tool, toolArgs)
 	manifestEco, manifestTargets, manifestTriggered, manifestErr := shim.ExtractManifestTargets(tool, toolArgs, cwd)
 	if manifestErr != nil {
-		fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Manifest pre-flight inspection failed: %v\n", manifestErr)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Manifest pre-flight inspection failed: %v\n", manifestErr)
+		return &cliExitError{code: 1}
 	}
 
 	if manifestTriggered {
@@ -192,13 +194,13 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 
 	if epvpActive && (isInstall || manifestTriggered) {
 		if pErr := enforceEPVPTarget(epvpPol, eco, tool, toolArgs, os.Environ()); pErr != nil {
-			fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
-			os.Exit(20)
+			_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
+			return &cliExitError{code: 20}
 		}
 	} else if isInstall || manifestTriggered {
 		if regErr := shim.ValidateRegistryOverrides(tool, toolArgs, os.Environ()); regErr != nil {
-			fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: %v\n", regErr)
-			os.Exit(1)
+			_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: %v\n", regErr)
+			return &cliExitError{code: 1}
 		}
 	}
 
@@ -237,8 +239,8 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 		for _, spec := range targets {
 			pkgName, version, specErr := shim.ParseAndValidatePackageSpec(eco, spec)
 			if specErr != nil {
-				fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Dependency %q rejected: %v\n", spec, specErr)
-				os.Exit(1)
+				_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Dependency %q rejected: %v\n", spec, specErr)
+				return &cliExitError{code: 1}
 			}
 			if pkgName == "" {
 				continue
@@ -268,15 +270,15 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 
 			if err != nil {
 				// Registry not found or resolution error
-				fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Dependency %q failed resolution: %v\n", spec, err)
-				os.Exit(1)
+				_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Dependency %q failed resolution: %v\n", spec, err)
+				return &cliExitError{code: 1}
 			}
 
 			epvpBreached := false
 			if epvpActive {
 				if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil {
-					fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
-					os.Exit(20)
+					_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
+					return &cliExitError{code: 20}
 				} else if breached {
 					epvpBreached = true
 				}
@@ -285,20 +287,20 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 			strictShim := epvpActive && epvpPol.StrictSlopsquatting
 			strictBlock := strictShim && (report.TotalScore >= 30 || report.RiskLevel == model.RiskLevelMedium || report.RiskLevel == model.RiskLevelHigh || reportHasVeto(report))
 			if epvpBreached || strictBlock || report.Blocked || report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical {
-				fmt.Fprintln(os.Stderr)
-				fmt.Fprintf(os.Stderr, "⛔ ARGUS INTERCEPT: Blocked installation of untrusted dependency!\n")
-				fmt.Fprintf(os.Stderr, "   Package:    %s:%s@%s\n", report.Ecosystem, report.Package, report.ResolvedVersion)
-				fmt.Fprintf(os.Stderr, "   Risk Score: %d/100 (%s)\n", report.TotalScore, report.RiskLevel)
+				_, _ = fmt.Fprintln(errOut)
+				_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Blocked installation of untrusted dependency!\n")
+				_, _ = fmt.Fprintf(errOut, "   Package:    %s:%s@%s\n", report.Ecosystem, report.Package, report.ResolvedVersion)
+				_, _ = fmt.Fprintf(errOut, "   Risk Score: %d/100 (%s)\n", report.TotalScore, report.RiskLevel)
 				for _, p := range report.Penalties {
 					if p.Triggered {
-						fmt.Fprintf(os.Stderr, "     • [+%2d pts] %s (%s)\n", p.Points, p.Name, p.RuleID)
+						_, _ = fmt.Fprintf(errOut, "     • [+%2d pts] %s (%s)\n", p.Points, p.Name, p.RuleID)
 					}
 				}
-				fmt.Fprintf(os.Stderr, "   Action:     Execution halted before package manager was invoked.\n\n")
+				_, _ = fmt.Fprintf(errOut, "   Action:     Execution halted before package manager was invoked.\n\n")
 				if epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
-					os.Exit(20)
+					return &cliExitError{code: 20}
 				}
-				os.Exit(1)
+				return &cliExitError{code: 1}
 			}
 		}
 	}
@@ -324,13 +326,13 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("sandboxed execution failed: %w", err)
 		}
 		if len(res.Stdout) > 0 {
-			os.Stdout.Write(res.Stdout)
+			_, _ = out.Write(res.Stdout)
 		}
 		if len(res.Stderr) > 0 {
-			os.Stderr.Write(res.Stderr)
+			_, _ = errOut.Write(res.Stderr)
 		}
 		if res.ExitCode != 0 {
-			os.Exit(res.ExitCode)
+			return &cliExitError{code: res.ExitCode}
 		}
 		return nil
 	}
@@ -344,19 +346,23 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 	}
 	execCmd.WaitDelay = 3 * time.Second
 	execCmd.Stdin = os.Stdin
-	execCmd.Stdout = os.Stdout
-	execCmd.Stderr = os.Stderr
+	execCmd.Stdout = out
+	execCmd.Stderr = errOut
 
 	if err := execCmd.Run(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok {
 				if status.Signaled() {
-					os.Exit(128 + int(status.Signal()))
+					return &cliExitError{code: 128 + int(status.Signal())}
 				}
-				os.Exit(status.ExitStatus())
+				code := status.ExitStatus()
+				if code == 0 {
+					code = 1
+				}
+				return &cliExitError{code: code}
 			}
 		}
-		os.Exit(1)
+		return &cliExitError{code: 1}
 	}
 
 	return nil

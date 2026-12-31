@@ -364,22 +364,23 @@ func (p Policy) CheckPackageAgeHours(ageHours float64) error {
 var (
 	validatorOnce sync.Once
 	validatorInst *kitepvp.Validator
+	validatorErr  error
 )
 
-func validator() *kitepvp.Validator {
+func validator() (*kitepvp.Validator, error) {
 	validatorOnce.Do(func() {
-		v, err := kitepvp.NewValidator(ToolName, embeddedManifest)
-		if err != nil {
-			panic("epvp: corrupt embedded policy.manifest.json: " + err.Error())
-		}
-		validatorInst = v
+		validatorInst, validatorErr = kitepvp.NewValidator(ToolName, embeddedManifest)
 	})
-	return validatorInst
+	return validatorInst, validatorErr
 }
 
 // ManifestBytes returns a copy of Argus's embedded canonical PPMS v1 manifest.
 func ManifestBytes() []byte {
-	return validator().ManifestBytes()
+	v, err := validator()
+	if err != nil {
+		return append([]byte(nil), embeddedManifest...)
+	}
+	return v.ManifestBytes()
 }
 
 // LoadFromEnv reads and strictly validates BONJOSKI_POLICY_ARGUS if set.
@@ -396,7 +397,11 @@ func LoadFromEnvValue(raw string, isSet bool) (Policy, bool, error) {
 		return DefaultPolicy(), false, nil
 	}
 	pol := DefaultPolicy()
-	if _, err := validator().LoadEnvValueInto(raw, true, &pol); err != nil {
+	v, err := validator()
+	if err != nil {
+		return Policy{}, true, &PolicyError{Field: "$", Code: "VALIDATOR_INIT_ERROR", Message: "failed to initialize policy validator"}
+	}
+	if _, err := v.LoadEnvValueInto(raw, true, &pol); err != nil {
 		var pe *kitepvp.PolicyError
 		if errors.As(err, &pe) {
 			field := pe.Field
@@ -444,7 +449,14 @@ func ValidateReader(r io.Reader) Response {
 
 // ValidateBytes validates a raw JSON EPVP v1 request payload.
 func ValidateBytes(raw []byte) Response {
-	resp := validator().ValidateBytes(raw)
+	v, err := validator()
+	if err != nil {
+		return Response{
+			Valid:  false,
+			Errors: []ValidationError{{Field: "$", Code: "VALIDATOR_INIT_ERROR", Message: "failed to initialize policy validator"}},
+		}
+	}
+	resp := v.ValidateBytes(raw)
 	resp.Errors = normalizeValidationErrors(resp.Errors)
 	if !resp.Valid {
 		return resp
@@ -467,7 +479,11 @@ func ValidateBytes(raw []byte) Response {
 // ValidatePolicyBlock strictly validates an Argus policy JSON object against PPMS v1.
 // All error messages are redacted and never echo raw policy values.
 func ValidatePolicyBlock(rawPolicy []byte) ([]ValidationError, []string) {
-	errs, _ := validator().ValidatePolicyBlock(rawPolicy)
+	v, err := validator()
+	if err != nil {
+		return []ValidationError{{Field: "$", Code: "VALIDATOR_INIT_ERROR", Message: "failed to initialize policy validator"}}, nil
+	}
+	errs, _ := v.ValidatePolicyBlock(rawPolicy)
 	errs = normalizeValidationErrors(errs)
 	if len(errs) > 0 {
 		return errs, nil

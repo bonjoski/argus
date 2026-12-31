@@ -122,7 +122,7 @@ func runSandboxRun(cmd *cobra.Command, args []string) error {
 	}
 
 	if res.ExitCode != 0 {
-		os.Exit(res.ExitCode)
+		return &cliExitError{code: res.ExitCode}
 	}
 
 	return nil

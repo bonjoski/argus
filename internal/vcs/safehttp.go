@@ -1,6 +1,7 @@
 package vcs
 
 import (
+	"fmt"
 	"net/http"
 	"net/netip"
 	"syscall"
@@ -8,6 +9,14 @@ import (
 
 	kitsafehttp "github.com/bonjoski/kit/safehttp"
 )
+
+type failClosedRoundTripper struct {
+	err error
+}
+
+func (f failClosedRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
 
 // IsPublicAddr returns true ONLY if addr is a globally routable public unicast IP
 // via github.com/bonjoski/kit/safehttp.
@@ -33,8 +42,17 @@ func NewSafeHTTPClient(timeout time.Duration) *http.Client {
 	)
 	if err != nil {
 		// Timeout > 0 and maxRedirects=3 are always valid; fail closed with zero-redirect client if ever unreachable.
-		fallback, _ := kitsafehttp.NewClient(kitsafehttp.WithTimeout(400 * time.Millisecond))
-		return fallback
+		fallback, fallbackErr := kitsafehttp.NewClient(kitsafehttp.WithTimeout(400 * time.Millisecond))
+		if fallbackErr == nil && fallback != nil {
+			return fallback
+		}
+		return &http.Client{
+			Timeout:   timeout,
+			Transport: failClosedRoundTripper{err: fmt.Errorf("safehttp client unavailable: %w", err)},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	return client
 }

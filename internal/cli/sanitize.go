@@ -30,9 +30,9 @@ and malicious binary wrappers from NPM (.tgz), Python (.tar.gz/.whl), and generi
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			srcPath := args[0]
-			data, err := os.ReadFile(srcPath)
+			data, err := sanitizer.ReadRawArchiveBounded(srcPath)
 			if err != nil {
-				return fmt.Errorf("failed to read archive file %s: %w", srcPath, err)
+				return err
 			}
 
 			// If quarantine requested, store original before modifying
