@@ -83,9 +83,57 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	runner := gitdiff.NewExecGitRunner()
-	changedFiles, _ := runner.ChangedFiles(ctx, workDir, diffCached)
-	rawDiff, _ := runner.Diff(ctx, workDir, diffCached)
+	weaponReport := auditWeaponizedDiff(ctx, runner, workDir, diffCached)
 
+	candidates, err := gitdiff.InspectDiff(ctx, runner, workDir, diffCached)
+	if err != nil {
+		return fmt.Errorf("failed to inspect git diff: %w", err)
+	}
+	if len(candidates) == 0 && len(weaponReport.Findings) == 0 {
+		if jsonOutput {
+			summary := diffSummary{TotalScanned: 0, WeaponizedDiff: weaponReport, Reports: []*model.RiskReport{}}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(summary)
+		}
+		modeStr := "working tree"
+		if diffCached {
+			modeStr = "staged"
+		}
+		fmt.Printf("✔ No new third-party imports or weaponized diff patterns detected in %s git diff.\n", modeStr)
+		return nil
+	}
+
+	candidateMap, uniqueCandidates := deduplicateImportCandidates(candidates)
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
+	allReports, cleanCount, warningCount, blockedCount := vetDiffImportCandidates(ctx, uniqueCandidates, epvpPol, epvpActive, effStrict)
+
+	summary := diffSummary{
+		TotalScanned: len(allReports), CleanCount: cleanCount, WarningCount: warningCount,
+		BlockedCount: blockedCount, WeaponizedDiff: weaponReport, Reports: allReports,
+	}
+	if err := renderDiffCommandOutput(summary, candidateMap); err != nil {
+		return err
+	}
+	if !weaponReport.Allowed || blockedCount > 0 {
+		if blockedCount > 0 {
+			return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
+		}
+		return &cliExitError{code: 1}
+	}
+	if strictMode && warningCount > 0 {
+		return &cliExitError{code: 2}
+	}
+	return nil
+}
+
+func auditWeaponizedDiff(ctx context.Context, runner gitdiff.GitRunner, workDir string, cached bool) *gitdiff.DiffAuditReport {
+	changedFiles, _ := runner.ChangedFiles(ctx, workDir, cached)
+	rawDiff, _ := runner.Diff(ctx, workDir, cached)
+	return auditWeaponizedDiffFromInputs(ctx, workDir, changedFiles, rawDiff)
+}
+
+func auditWeaponizedDiffFromInputs(ctx context.Context, workDir string, changedFiles []string, rawDiff []byte) *gitdiff.DiffAuditReport {
 	auditor := gitdiff.NewSemanticDiffAuditor(workDir)
 	weaponReport, _ := auditor.AuditFiles(ctx, workDir, changedFiles)
 	if len(rawDiff) > 0 {
@@ -106,28 +154,10 @@ func runDiff(cmd *cobra.Command, args []string) error {
 			}
 		}
 	}
+	return weaponReport
+}
 
-	candidates, err := gitdiff.InspectDiff(ctx, runner, workDir, diffCached)
-	if err != nil {
-		return fmt.Errorf("failed to inspect git diff: %w", err)
-	}
-
-	if len(candidates) == 0 && len(weaponReport.Findings) == 0 {
-		if jsonOutput {
-			summary := diffSummary{TotalScanned: 0, WeaponizedDiff: weaponReport, Reports: []*model.RiskReport{}}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			return enc.Encode(summary)
-		}
-		modeStr := "working tree"
-		if diffCached {
-			modeStr = "staged"
-		}
-		fmt.Printf("✔ No new third-party imports or weaponized diff patterns detected in %s git diff.\n", modeStr)
-		return nil
-	}
-
-	// Deduplicate candidates by ecosystem + package name
+func deduplicateImportCandidates(candidates []ast.ImportCandidate) (map[string]ast.ImportCandidate, []ast.ImportCandidate) {
 	candidateMap := make(map[string]ast.ImportCandidate)
 	for _, cand := range candidates {
 		key := fmt.Sprintf("%s:%s", cand.Ecosystem, cand.PackageName)
@@ -135,13 +165,14 @@ func runDiff(cmd *cobra.Command, args []string) error {
 			candidateMap[key] = cand
 		}
 	}
-
-	var uniqueCandidates []ast.ImportCandidate
+	uniqueCandidates := make([]ast.ImportCandidate, 0, len(candidateMap))
 	for _, cand := range candidateMap {
 		uniqueCandidates = append(uniqueCandidates, cand)
 	}
+	return candidateMap, uniqueCandidates
+}
 
-	// Initialize Vetting Service
+func vetDiffImportCandidates(ctx context.Context, uniqueCandidates []ast.ImportCandidate, epvpPol epvp.Policy, epvpActive, effStrict bool) ([]*model.RiskReport, int, int, int) {
 	var cacheStore cache.Store
 	if dbPath, cErr := cache.DefaultCachePath(); cErr == nil {
 		cacheStore, _ = cache.NewSQLiteStore(dbPath)
@@ -155,106 +186,28 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	evaluator := heuristics.DefaultEngine()
 	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
-	// Concurrently vet candidates
 	const workerCount = 5
 	jobs := make(chan ast.ImportCandidate, len(uniqueCandidates))
 	results := make(chan *model.RiskReport, len(uniqueCandidates))
-
 	var wg sync.WaitGroup
 	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for cand := range jobs {
-				if epvpActive {
-					if pErr := enforceEPVPTarget(epvpPol, cand.Ecosystem, "", nil, nil); pErr != nil {
-						results <- &model.RiskReport{
-							Package:         cand.PackageName,
-							Ecosystem:       cand.Ecosystem,
-							ResolvedVersion: "policy-blocked",
-							TotalScore:      100,
-							RiskLevel:       model.RiskLevelCritical,
-							Blocked:         true,
-							Safe:            false,
-							Verdict:         model.VerdictBlock,
-							Action:          "block",
-							Penalties: []model.HeuristicFinding{
-								{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
-							},
-						}
-						continue
-					}
-				}
-				var rep *model.RiskReport
-				var vErr error
-
-				// Fast path: daemon IPC if available
-				if !noCache {
-					if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
-						pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
-						if pingClient.Ping(ctx) == nil {
-							dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
-							rep, vErr = dc.Vet(ctx, cand.Ecosystem, cand.PackageName, "", false)
-						}
-					}
-				}
-
-				// Fallback to in-process service
-				if rep == nil {
-					rep, vErr = vettingService.Vet(ctx, cand.Ecosystem, cand.PackageName, "")
-				}
-
-				if vErr != nil {
-					// Synthetic report for 404 / phantom package
-					rep = &model.RiskReport{
-						Package:         cand.PackageName,
-						Ecosystem:       cand.Ecosystem,
-						ResolvedVersion: "phantom",
-						TotalScore:      85,
-						RiskLevel:       model.RiskLevelCritical,
-						Penalties: []model.HeuristicFinding{
-							{
-								RuleID:      "HR-05A",
-								Name:        "Phantom / Unresolved Dependency",
-								Points:      85,
-								Description: fmt.Sprintf("Failed to resolve %s package %q from authoritative registry: %v", cand.Ecosystem, cand.PackageName, vErr),
-								Triggered:   true,
-							},
-						},
-					}
-				} else if epvpActive {
-					if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
-						rep.Blocked = true
-						rep.Safe = false
-						rep.Verdict = model.VerdictBlock
-						rep.Action = "block"
-						if pErr != nil {
-							rep.TotalScore = 100
-							rep.RiskLevel = model.RiskLevelCritical
-							rep.Penalties = append(rep.Penalties, model.HeuristicFinding{
-								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
-							})
-						}
-					}
-				}
-
-				results <- rep
+				results <- vetSingleDiffImportCandidate(ctx, cand, vettingService, epvpPol, epvpActive)
 			}
 		}()
 	}
-
 	for _, cand := range uniqueCandidates {
 		jobs <- cand
 	}
 	close(jobs)
-
 	wg.Wait()
 	close(results)
 
 	var allReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
-
-	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	for rep := range results {
 		allReports = append(allReports, rep)
 		blocked, clean := classifyBatchReportWithStrict(rep, threshold, effStrict)
@@ -267,48 +220,84 @@ func runDiff(cmd *cobra.Command, args []string) error {
 			warningCount++
 		}
 	}
+	return allReports, cleanCount, warningCount, blockedCount
+}
 
-	summary := diffSummary{
-		TotalScanned:   len(allReports),
-		CleanCount:     cleanCount,
-		WarningCount:   warningCount,
-		BlockedCount:   blockedCount,
-		WeaponizedDiff: weaponReport,
-		Reports:        allReports,
+func vetSingleDiffImportCandidate(ctx context.Context, cand ast.ImportCandidate, vettingService *service.VettingService, epvpPol epvp.Policy, epvpActive bool) *model.RiskReport {
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, cand.Ecosystem, "", nil, nil); pErr != nil {
+			return &model.RiskReport{
+				Package: cand.PackageName, Ecosystem: cand.Ecosystem, ResolvedVersion: "policy-blocked",
+				TotalScore: 100, RiskLevel: model.RiskLevelCritical, Blocked: true, Safe: false,
+				Verdict: model.VerdictBlock, Action: "block",
+				Penalties: []model.HeuristicFinding{{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true}},
+			}
+		}
 	}
+	var rep *model.RiskReport
+	var vErr error
+	if !noCache {
+		if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
+			pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+			if pingClient.Ping(ctx) == nil {
+				dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
+				rep, vErr = dc.Vet(ctx, cand.Ecosystem, cand.PackageName, "", false)
+			}
+		}
+	}
+	if rep == nil {
+		rep, vErr = vettingService.Vet(ctx, cand.Ecosystem, cand.PackageName, "")
+	}
+	if vErr != nil {
+		return &model.RiskReport{
+			Package: cand.PackageName, Ecosystem: cand.Ecosystem, ResolvedVersion: "phantom",
+			TotalScore: 85, RiskLevel: model.RiskLevelCritical,
+			Penalties: []model.HeuristicFinding{{
+				RuleID: "HR-05A", Name: "Phantom / Unresolved Dependency", Points: 85,
+				Description: fmt.Sprintf("Failed to resolve %s package %q from authoritative registry: %v", cand.Ecosystem, cand.PackageName, vErr),
+				Triggered:   true,
+			}},
+		}
+	}
+	if epvpActive {
+		if pErr, breached := applyEPVPToReport(epvpPol, rep); pErr != nil || breached {
+			rep.Blocked = true
+			rep.Safe = false
+			rep.Verdict = model.VerdictBlock
+			rep.Action = "block"
+			if pErr != nil {
+				rep.TotalScore = 100
+				rep.RiskLevel = model.RiskLevelCritical
+				rep.Penalties = append(rep.Penalties, model.HeuristicFinding{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true})
+			}
+		}
+	}
+	return rep
+}
 
+func renderDiffCommandOutput(summary diffSummary, candidateMap map[string]ast.ImportCandidate) error {
 	if jsonOutput {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(summary); err != nil {
 			return fmt.Errorf("failed to encode JSON diff output: %w", err)
 		}
-	} else if sarifOutput {
+		return nil
+	}
+	if sarifOutput {
 		sarifRep := output.SARIFReporter{Version: Version}
-		for _, rep := range allReports {
+		for _, rep := range summary.Reports {
 			if rep.TotalScore >= 30 {
 				_ = sarifRep.Render(os.Stdout, rep)
 			}
 		}
-	} else {
-		modeStr := "working tree changes"
-		if diffCached {
-			modeStr = "staged changes (--cached)"
-		}
-		renderDiffSummary(os.Stdout, modeStr, summary, candidateMap)
+		return nil
 	}
-
-	if !weaponReport.Allowed || blockedCount > 0 {
-		if blockedCount > 0 {
-			return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
-		}
-		return &cliExitError{code: 1}
+	modeStr := "working tree changes"
+	if diffCached {
+		modeStr = "staged changes (--cached)"
 	}
-
-	if strictMode && warningCount > 0 {
-		return &cliExitError{code: 2}
-	}
-
+	renderDiffSummary(os.Stdout, modeStr, summary, candidateMap)
 	return nil
 }
 

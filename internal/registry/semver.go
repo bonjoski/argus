@@ -195,89 +195,15 @@ func expandToken(token string) ([]comparator, bool) {
 	}
 
 	if strings.HasPrefix(token, "^") {
-		maj, hasMin, min, hasPat, pat, pre, ok := parsePartialVersion(token[1:])
-		if !ok {
-			return nil, false
-		}
-		if !hasMin {
-			return []comparator{
-				{op: ">=", ver: parsedSemver{major: maj, minor: 0, patch: 0}},
-				{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}},
-			}, true
-		}
-		if !hasPat {
-			if maj == 0 {
-				return []comparator{
-					{op: ">=", ver: parsedSemver{major: 0, minor: min, patch: 0}},
-					{op: "<", ver: parsedSemver{major: 0, minor: min + 1, patch: 0}},
-				}, true
-			}
-			return []comparator{
-				{op: ">=", ver: parsedSemver{major: maj, minor: min, patch: 0}},
-				{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}},
-			}, true
-		}
-		lower := parsedSemver{major: maj, minor: min, patch: pat, prerelease: pre}
-		var upper parsedSemver
-		if maj > 0 {
-			upper = parsedSemver{major: maj + 1, minor: 0, patch: 0}
-		} else if min > 0 {
-			upper = parsedSemver{major: 0, minor: min + 1, patch: 0}
-		} else {
-			upper = parsedSemver{major: 0, minor: 0, patch: pat + 1}
-		}
-		return []comparator{{op: ">=", ver: lower}, {op: "<", ver: upper}}, true
+		return expandCaretToken(token[1:])
 	}
-
 	if strings.HasPrefix(token, "~") {
-		maj, hasMin, min, hasPat, pat, pre, ok := parsePartialVersion(token[1:])
-		if !ok {
-			return nil, false
-		}
-		if !hasMin {
-			return []comparator{
-				{op: ">=", ver: parsedSemver{major: maj, minor: 0, patch: 0}},
-				{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}},
-			}, true
-		}
-		lowerPat := 0
-		if hasPat {
-			lowerPat = pat
-		}
-		return []comparator{
-			{op: ">=", ver: parsedSemver{major: maj, minor: min, patch: lowerPat, prerelease: pre}},
-			{op: "<", ver: parsedSemver{major: maj, minor: min + 1, patch: 0}},
-		}, true
+		return expandTildeToken(token[1:])
 	}
 
 	for _, op := range []string{">=", "<=", ">", "<", "="} {
 		if strings.HasPrefix(token, op) {
-			rest := strings.TrimSpace(token[len(op):])
-			maj, hasMin, min, hasPat, pat, pre, ok := parsePartialVersion(rest)
-			if !ok {
-				return nil, false
-			}
-			if hasMin && hasPat {
-				return []comparator{{op: op, ver: parsedSemver{major: maj, minor: min, patch: pat, prerelease: pre}}}, true
-			}
-			switch op {
-			case "=":
-				return expandWildcardEqual(maj, hasMin, min)
-			case ">=":
-				return []comparator{{op: ">=", ver: parsedSemver{major: maj, minor: min, patch: 0}}}, true
-			case ">":
-				if !hasMin {
-					return []comparator{{op: ">=", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}}}, true
-				}
-				return []comparator{{op: ">=", ver: parsedSemver{major: maj, minor: min + 1, patch: 0}}}, true
-			case "<":
-				return []comparator{{op: "<", ver: parsedSemver{major: maj, minor: min, patch: 0}}}, true
-			case "<=":
-				if !hasMin {
-					return []comparator{{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}}}, true
-				}
-				return []comparator{{op: "<", ver: parsedSemver{major: maj, minor: min + 1, patch: 0}}}, true
-			}
+			return expandOperatorToken(op, strings.TrimSpace(token[len(op):]))
 		}
 	}
 
@@ -289,6 +215,91 @@ func expandToken(token string) ([]comparator, bool) {
 		return []comparator{{op: "=", ver: parsedSemver{major: maj, minor: min, patch: pat, prerelease: pre}}}, true
 	}
 	return expandWildcardEqual(maj, hasMin, min)
+}
+
+func expandCaretToken(raw string) ([]comparator, bool) {
+	maj, hasMin, min, hasPat, pat, pre, ok := parsePartialVersion(raw)
+	if !ok {
+		return nil, false
+	}
+	if !hasMin {
+		return []comparator{
+			{op: ">=", ver: parsedSemver{major: maj, minor: 0, patch: 0}},
+			{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}},
+		}, true
+	}
+	if !hasPat {
+		if maj == 0 {
+			return []comparator{
+				{op: ">=", ver: parsedSemver{major: 0, minor: min, patch: 0}},
+				{op: "<", ver: parsedSemver{major: 0, minor: min + 1, patch: 0}},
+			}, true
+		}
+		return []comparator{
+			{op: ">=", ver: parsedSemver{major: maj, minor: min, patch: 0}},
+			{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}},
+		}, true
+	}
+	lower := parsedSemver{major: maj, minor: min, patch: pat, prerelease: pre}
+	var upper parsedSemver
+	if maj > 0 {
+		upper = parsedSemver{major: maj + 1, minor: 0, patch: 0}
+	} else if min > 0 {
+		upper = parsedSemver{major: 0, minor: min + 1, patch: 0}
+	} else {
+		upper = parsedSemver{major: 0, minor: 0, patch: pat + 1}
+	}
+	return []comparator{{op: ">=", ver: lower}, {op: "<", ver: upper}}, true
+}
+
+func expandTildeToken(raw string) ([]comparator, bool) {
+	maj, hasMin, min, hasPat, pat, pre, ok := parsePartialVersion(raw)
+	if !ok {
+		return nil, false
+	}
+	if !hasMin {
+		return []comparator{
+			{op: ">=", ver: parsedSemver{major: maj, minor: 0, patch: 0}},
+			{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}},
+		}, true
+	}
+	lowerPat := 0
+	if hasPat {
+		lowerPat = pat
+	}
+	return []comparator{
+		{op: ">=", ver: parsedSemver{major: maj, minor: min, patch: lowerPat, prerelease: pre}},
+		{op: "<", ver: parsedSemver{major: maj, minor: min + 1, patch: 0}},
+	}, true
+}
+
+func expandOperatorToken(op, rest string) ([]comparator, bool) {
+	maj, hasMin, min, hasPat, pat, pre, ok := parsePartialVersion(rest)
+	if !ok {
+		return nil, false
+	}
+	if hasMin && hasPat {
+		return []comparator{{op: op, ver: parsedSemver{major: maj, minor: min, patch: pat, prerelease: pre}}}, true
+	}
+	switch op {
+	case "=":
+		return expandWildcardEqual(maj, hasMin, min)
+	case ">=":
+		return []comparator{{op: ">=", ver: parsedSemver{major: maj, minor: min, patch: 0}}}, true
+	case ">":
+		if !hasMin {
+			return []comparator{{op: ">=", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}}}, true
+		}
+		return []comparator{{op: ">=", ver: parsedSemver{major: maj, minor: min + 1, patch: 0}}}, true
+	case "<":
+		return []comparator{{op: "<", ver: parsedSemver{major: maj, minor: min, patch: 0}}}, true
+	case "<=":
+		if !hasMin {
+			return []comparator{{op: "<", ver: parsedSemver{major: maj + 1, minor: 0, patch: 0}}}, true
+		}
+		return []comparator{{op: "<", ver: parsedSemver{major: maj, minor: min + 1, patch: 0}}}, true
+	}
+	return nil, false
 }
 
 func expandWildcardEqual(maj int, hasMin bool, min int) ([]comparator, bool) {

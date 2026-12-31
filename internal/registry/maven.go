@@ -116,14 +116,16 @@ func (a *MavenAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 		return nil, "", fmt.Errorf("artifact %q not found on maven central", pkgName)
 	}
 
-	docs := solrResp.Response.Docs
+	return buildMavenProvenance(groupID, artifactID, version, &solrResp), etag, nil
+}
 
+func buildMavenProvenance(groupID, artifactID, version string, solrResp *mavenSolrResponse) *model.PackageProvenance {
+	docs := solrResp.Response.Docs
 	targetVersion := version
 	if targetVersion == "" || targetVersion == "latest" {
 		targetVersion = docs[0].Version
 	}
 
-	// Find the matching doc or default to the first
 	var matchedDoc *mavenSolrDoc
 	for i := range docs {
 		if docs[i].Version == targetVersion {
@@ -137,30 +139,18 @@ func (a *MavenAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 	}
 
 	prov := &model.PackageProvenance{
-		Name:            fmt.Sprintf("%s:%s", groupID, artifactID),
-		Ecosystem:       model.EcosystemMaven,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   solrResp.Response.NumFound,
-		AuthorName:      groupID,
+		Name: fmt.Sprintf("%s:%s", groupID, artifactID), Ecosystem: model.EcosystemMaven,
+		ResolvedVersion: targetVersion, TotalReleases: solrResp.Response.NumFound, AuthorName: groupID,
+		IsScoped: strings.HasPrefix(groupID, "org.") || strings.HasPrefix(groupID, "com.") || strings.HasPrefix(groupID, "io."),
 	}
-
-	// Maven group IDs with verified domains are scoped / vendor protected
-	if strings.HasPrefix(groupID, "org.") || strings.HasPrefix(groupID, "com.") || strings.HasPrefix(groupID, "io.") {
-		prov.IsScoped = true
-	}
-
-	// Check for PGP / asc cryptographic signatures in artifact elements
 	for _, ext := range matchedDoc.EC {
 		if ext == ".asc" {
-			prov.HasSigstoreProvenance = true // Cryptographic signature present
+			prov.HasSigstoreProvenance = true
 			break
 		}
 	}
 
-	// Determine timestamps from docs
-	var earliestTs int64 = 0
-	var latestTs int64 = 0
-
+	var earliestTs, latestTs int64
 	for _, d := range docs {
 		if earliestTs == 0 || d.Timestamp < earliestTs {
 			earliestTs = d.Timestamp
@@ -169,7 +159,6 @@ func (a *MavenAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			latestTs = d.Timestamp
 		}
 	}
-
 	if earliestTs > 0 {
 		prov.FirstReleaseDate = time.UnixMilli(earliestTs).UTC()
 	}
@@ -177,16 +166,12 @@ func (a *MavenAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 		prov.LatestReleaseDate = time.UnixMilli(latestTs).UTC()
 	}
 
-	// Synthesize standard Central repository URL
 	groupPath := strings.ReplaceAll(groupID, ".", "/")
 	prov.TarballURL = fmt.Sprintf("https://repo1.maven.org/maven2/%s/%s/%s/%s-%s.jar",
 		groupPath, artifactID, targetVersion, artifactID, targetVersion)
-
-	// Attempt standard GitHub mapping if group is com.github.user or similar
 	if strings.HasPrefix(groupID, "com.github.") {
 		owner := strings.TrimPrefix(groupID, "com.github.")
 		prov.RepositoryURL = fmt.Sprintf("https://github.com/%s/%s", owner, artifactID)
 	}
-
-	return prov, etag, nil
+	return prov
 }

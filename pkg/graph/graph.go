@@ -126,10 +126,22 @@ func (g *MemoryActivityGraph) RecordActivity(ctx context.Context, event Activity
 	}
 
 	// 3. Behavioral Mandate Drift Detection: Syscall and Target inspection
+	if eval := g.evaluateMandateDrift(ctx, node, event); eval != nil {
+		return eval, nil
+	}
+
+	// Authorized activity within bounds
+	return &DriftEvaluation{
+		JTI:           node.JTI,
+		DriftDetected: false,
+		ActionTaken:   "ALLOW",
+	}, nil
+}
+
+func (g *MemoryActivityGraph) evaluateMandateDrift(ctx context.Context, node *AgentIdentityNode, event ActivityEvent) *DriftEvaluation {
 	lowerTarget := strings.ToLower(event.Target)
 	lowerSyscall := strings.ToLower(event.Syscall)
 
-	// Check 3a: Shell spawn attempt without execution scope
 	if (lowerSyscall == "execve" || lowerSyscall == "execveat") && !hasScope(node.AllowedScopes, "exec:shell", "admin:*") {
 		if strings.Contains(lowerTarget, "sh") || strings.Contains(lowerTarget, "bash") || strings.Contains(lowerTarget, "zsh") || strings.Contains(lowerTarget, "cmd") {
 			eval := &DriftEvaluation{
@@ -143,19 +155,11 @@ func (g *MemoryActivityGraph) RecordActivity(ctx context.Context, event Activity
 			if g.killswitchFn != nil && event.PID > 0 {
 				_ = g.killswitchFn(event.PID, node.JTI, eval.Reason)
 			}
-			return eval, nil
+			return eval
 		}
 	}
 
-	// Check 3b: Sensitive credential theft attempt
-	sensitivePaths := []string{
-		".aws/credentials",
-		".ssh/id_",
-		"/etc/shadow",
-		"/etc/passwd",
-		".env",
-		"169.254.169.254", // IMDS exfiltration
-	}
+	sensitivePaths := []string{".aws/credentials", ".ssh/id_", "/etc/shadow", "/etc/passwd", ".env", "169.254.169.254"}
 	for _, sens := range sensitivePaths {
 		if strings.Contains(lowerTarget, sens) && !hasScope(node.AllowedScopes, "credentials:*", "admin:*") {
 			eval := &DriftEvaluation{
@@ -169,16 +173,10 @@ func (g *MemoryActivityGraph) RecordActivity(ctx context.Context, event Activity
 			if g.killswitchFn != nil && event.PID > 0 {
 				_ = g.killswitchFn(event.PID, node.JTI, eval.Reason)
 			}
-			return eval, nil
+			return eval
 		}
 	}
-
-	// Authorized activity within bounds
-	return &DriftEvaluation{
-		JTI:           node.JTI,
-		DriftDetected: false,
-		ActionTaken:   "ALLOW",
-	}, nil
+	return nil
 }
 
 // RevokeLineage cascades revocation down the token identity tree, invalidating

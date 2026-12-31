@@ -103,60 +103,62 @@ func (fsm *FSM) Step(event *Event) *Alert {
 
 	// 4. If branch completed, construct Alert
 	if triggeredBranch != nil {
-		stepNames := make([]string, len(steps))
-		for i, s := range steps {
-			stepNames[i] = s.Name
-		}
-
-		startT := triggeredBranch.StepTimestamps[0]
-		latency := eventTime.Sub(startT)
-
-		alert := &Alert{
-			RuleName:      fsm.rule.Rule.Name,
-			RuleVersion:   fsm.rule.Rule.Version,
-			Severity:      fsm.rule.Rule.Severity,
-			Action:        fsm.rule.Rule.Action,
-			AgentPID:      event.AgentPID,
-			SessionID:     event.SessionID,
-			SessionTicket: event.SessionTicket,
-			TriggeredAt:   eventTime,
-			SequenceSteps: stepNames,
-			MatchedEvents: triggeredBranch.MatchedEvents,
-			LatencyNs:     latency.Nanoseconds(),
-			Details: map[string]any{
-				"description":       fsm.rule.Rule.Description,
-				"window_configured": fsm.rule.Rule.Window.String(),
-				"sequence_duration": latency.String(),
-				"branches_tracked":  len(fsm.branches),
-			},
-		}
-
-		for _, me := range triggeredBranch.MatchedEvents {
-			if pkg := me.GetPackageName(); pkg != "" {
-				if isSlop, target, pat := DetectNameHallucination(pkg); isSlop {
-					alert.Details["slopsquat_package"] = pkg
-					alert.Details["slopsquat_target"] = target
-					alert.Details["slopsquat_pattern"] = pat
-				}
-				if age, ok := me.GetPackageAgeHours(); ok {
-					alert.Details["package_age_hours"] = age
-				}
-				if dl, ok := me.GetDownloads(); ok {
-					alert.Details["package_downloads"] = dl
-				}
-			}
-			if hook := me.GetHookScript(); hook != "" {
-				if isSusp, ind := DetectSuspiciousLifecycleHook(hook); isSusp {
-					alert.Details["suspicious_hook_indicator"] = ind
-				}
-			}
-		}
-
+		alert := fsm.buildTriggeredAlert(event, eventTime, triggeredBranch, steps)
 		fsm.alertHistory = append(fsm.alertHistory, alert)
 		return alert
 	}
 
 	return nil
+}
+
+func (fsm *FSM) buildTriggeredAlert(event *Event, eventTime time.Time, branch *SequenceBranch, steps []CompiledStep) *Alert {
+	stepNames := make([]string, len(steps))
+	for i, s := range steps {
+		stepNames[i] = s.Name
+	}
+
+	latency := eventTime.Sub(branch.StepTimestamps[0])
+	alert := &Alert{
+		RuleName:      fsm.rule.Rule.Name,
+		RuleVersion:   fsm.rule.Rule.Version,
+		Severity:      fsm.rule.Rule.Severity,
+		Action:        fsm.rule.Rule.Action,
+		AgentPID:      event.AgentPID,
+		SessionID:     event.SessionID,
+		SessionTicket: event.SessionTicket,
+		TriggeredAt:   eventTime,
+		SequenceSteps: stepNames,
+		MatchedEvents: branch.MatchedEvents,
+		LatencyNs:     latency.Nanoseconds(),
+		Details: map[string]any{
+			"description":       fsm.rule.Rule.Description,
+			"window_configured": fsm.rule.Rule.Window.String(),
+			"sequence_duration": latency.String(),
+			"branches_tracked":  len(fsm.branches),
+		},
+	}
+
+	for _, me := range branch.MatchedEvents {
+		if pkg := me.GetPackageName(); pkg != "" {
+			if isSlop, target, pat := DetectNameHallucination(pkg); isSlop {
+				alert.Details["slopsquat_package"] = pkg
+				alert.Details["slopsquat_target"] = target
+				alert.Details["slopsquat_pattern"] = pat
+			}
+			if age, ok := me.GetPackageAgeHours(); ok {
+				alert.Details["package_age_hours"] = age
+			}
+			if dl, ok := me.GetDownloads(); ok {
+				alert.Details["package_downloads"] = dl
+			}
+		}
+		if hook := me.GetHookScript(); hook != "" {
+			if isSusp, ind := DetectSuspiciousLifecycleHook(hook); isSusp {
+				alert.Details["suspicious_hook_indicator"] = ind
+			}
+		}
+	}
+	return alert
 }
 
 // pruneExpiredBranches evicts branches exceeding the sliding window or session window.

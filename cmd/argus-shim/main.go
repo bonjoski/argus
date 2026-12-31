@@ -1,25 +1,31 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"bonjoski/argus/internal/cli"
 )
 
 func main() {
-	progName := filepath.Base(os.Args[0])
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
+	progName := filepath.Base(os.Args[0])
+	var args []string
 	if progName == "argus-shim" {
 		if len(os.Args) < 2 {
 			os.Exit(1)
 		}
 		// argus-shim <tool> <args...>
-		os.Args = append([]string{"argus", "shim", "exec"}, os.Args[1:]...)
+		args = append([]string{"shim", "exec"}, os.Args[1:]...)
 	} else {
 		// Invoked directly via symlink (e.g. ~/.argus/bin/npm)
-		os.Args = append([]string{"argus", "shim", "exec", progName}, os.Args[1:]...)
+		args = append([]string{"shim", "exec", progName}, os.Args[1:]...)
 	}
 
-	cli.Execute()
+	os.Exit(cli.RunCLI(ctx, args, os.Stdin, os.Stdout, os.Stderr))
 }

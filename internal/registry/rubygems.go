@@ -126,50 +126,8 @@ func (a *RubyGemsAdapter) FetchProvenance(ctx context.Context, pkgName, version 
 	}
 
 	// Fetch version history for accurate release counts and timestamps
-	versionsURL := fmt.Sprintf("%s/api/v1/versions/%s.json", a.registryURL, pkgName)
-	vReq, err := http.NewRequestWithContext(ctx, "GET", versionsURL, nil)
-	if err == nil {
-		vReq.Header.Set("Accept", "application/json")
-		vReq.Header.Set("User-Agent", "Argus/1.0")
-		if vResp, err := a.client.Do(vReq); err == nil && vResp.StatusCode == http.StatusOK {
-			defer vResp.Body.Close()
-			var versions []rubyGemVersionItem
-			vBody, err := readBoundedResponse(vResp.Body, 5*1024*1024)
-			if err != nil {
-				if errors.Is(err, ErrResponseTooLarge) {
-					return nil, "", fmt.Errorf("failed to read rubygems versions response: %w", err)
-				}
-			} else if err := json.Unmarshal(vBody, &versions); err == nil && len(versions) > 0 {
-				prov.TotalReleases = len(versions)
-
-				// First release is last element in history
-				firstVer := versions[len(versions)-1]
-				if t, err := time.Parse(time.RFC3339, firstVer.CreatedAt); err == nil {
-					prov.FirstReleaseDate = t
-				}
-
-				// Latest release is first element
-				latestVer := versions[0]
-				if t, err := time.Parse(time.RFC3339, latestVer.CreatedAt); err == nil {
-					prov.LatestReleaseDate = t
-				}
-
-				// If target version was requested specifically, look up its SHA
-				if targetVersion != doc.Version {
-					for _, v := range versions {
-						if v.Number == targetVersion {
-							if v.Sha != "" {
-								prov.IntegrityHash = "sha256-" + v.Sha
-							}
-							if t, err := time.Parse(time.RFC3339, v.CreatedAt); err == nil {
-								prov.LatestReleaseDate = t
-							}
-							break
-						}
-					}
-				}
-			}
-		}
+	if err := a.enrichRubyGemVersions(ctx, pkgName, targetVersion, doc.Version, prov); err != nil {
+		return nil, "", err
 	}
 
 	// Fallback timestamps from gem doc if versions endpoint was unavailable
@@ -181,4 +139,55 @@ func (a *RubyGemsAdapter) FetchProvenance(ctx context.Context, pkgName, version 
 	}
 
 	return prov, etag, nil
+}
+
+func (a *RubyGemsAdapter) enrichRubyGemVersions(ctx context.Context, pkgName, targetVersion, latestDocVersion string, prov *model.PackageProvenance) error {
+	versionsURL := fmt.Sprintf("%s/api/v1/versions/%s.json", a.registryURL, pkgName)
+	vReq, err := http.NewRequestWithContext(ctx, "GET", versionsURL, nil)
+	if err != nil {
+		return nil
+	}
+	vReq.Header.Set("Accept", "application/json")
+	vReq.Header.Set("User-Agent", "Argus/1.0")
+	vResp, err := a.client.Do(vReq)
+	if err != nil || vResp.StatusCode != http.StatusOK {
+		if vResp != nil {
+			_ = vResp.Body.Close()
+		}
+		return nil
+	}
+	defer func() { _ = vResp.Body.Close() }()
+
+	vBody, err := readBoundedResponse(vResp.Body, 5*1024*1024)
+	if err != nil {
+		if errors.Is(err, ErrResponseTooLarge) {
+			return fmt.Errorf("failed to read rubygems versions response: %w", err)
+		}
+		return nil
+	}
+	var versions []rubyGemVersionItem
+	if err := json.Unmarshal(vBody, &versions); err != nil || len(versions) == 0 {
+		return nil
+	}
+	prov.TotalReleases = len(versions)
+	if t, err := time.Parse(time.RFC3339, versions[len(versions)-1].CreatedAt); err == nil {
+		prov.FirstReleaseDate = t
+	}
+	if t, err := time.Parse(time.RFC3339, versions[0].CreatedAt); err == nil {
+		prov.LatestReleaseDate = t
+	}
+	if targetVersion != latestDocVersion {
+		for _, v := range versions {
+			if v.Number == targetVersion {
+				if v.Sha != "" {
+					prov.IntegrityHash = "sha256-" + v.Sha
+				}
+				if t, err := time.Parse(time.RFC3339, v.CreatedAt); err == nil {
+					prov.LatestReleaseDate = t
+				}
+				break
+			}
+		}
+	}
+	return nil
 }

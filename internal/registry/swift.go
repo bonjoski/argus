@@ -150,9 +150,12 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 		return nil, "", fmt.Errorf("failed to parse swift package response: %w", err)
 	}
 
+	return buildSwiftProvenance(pkgName, cleanPkg, version, &doc), etag, nil
+}
+
+func buildSwiftProvenance(pkgName, cleanPkg, version string, doc *swiftPackageDoc) *model.PackageProvenance {
 	targetVersion := version
 	var selectedRelease *swiftReleaseDoc
-
 	if targetVersion != "" && targetVersion != "latest" {
 		for i := range doc.Releases {
 			if strings.EqualFold(doc.Releases[i].Version, targetVersion) || strings.EqualFold(doc.Releases[i].Version, "v"+targetVersion) {
@@ -161,7 +164,6 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			}
 		}
 	}
-
 	if selectedRelease == nil && len(doc.Releases) > 0 {
 		selectedRelease = &doc.Releases[0]
 		targetVersion = selectedRelease.Version
@@ -176,14 +178,9 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 	}
 
 	prov := &model.PackageProvenance{
-		Name:            pkgName,
-		Ecosystem:       model.EcosystemSwift,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   totalReleases,
-		IsScoped:        strings.Contains(pkgName, "/"),
+		Name: pkgName, Ecosystem: model.EcosystemSwift, ResolvedVersion: targetVersion,
+		TotalReleases: totalReleases, IsScoped: strings.Contains(pkgName, "/"),
 	}
-
-	// Repository URL
 	if doc.URL != "" {
 		prov.RepositoryURL = doc.URL
 	} else if doc.Owner != "" && doc.RepositoryName != "" {
@@ -191,15 +188,11 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 	} else if strings.Contains(pkgName, "/") {
 		prov.RepositoryURL = fmt.Sprintf("https://github.com/%s", cleanPkg)
 	}
-
-	// Author
 	if len(doc.Authors) > 0 && doc.Authors[0].Name != "" {
 		prov.AuthorName = doc.Authors[0].Name
 	} else if doc.Owner != "" {
 		prov.AuthorName = doc.Owner
 	}
-
-	// Checksum / Tarball
 	if selectedRelease != nil {
 		if selectedRelease.Checksum != "" {
 			prov.IntegrityHash = "sha256-" + selectedRelease.Checksum
@@ -209,7 +202,6 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 		}
 	}
 
-	// Release timeline
 	var earliestTime, latestTime time.Time
 	for _, rel := range doc.Releases {
 		if rel.Date != "" {
@@ -223,7 +215,6 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			}
 		}
 	}
-
 	if earliestTime.IsZero() && doc.History.FirstRelease != "" {
 		if t, err := time.Parse(time.RFC3339, doc.History.FirstRelease); err == nil {
 			earliestTime = t
@@ -234,11 +225,9 @@ func (a *SwiftAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			latestTime = t
 		}
 	}
-
 	prov.FirstReleaseDate = earliestTime
 	prov.LatestReleaseDate = latestTime
-
-	return prov, etag, nil
+	return prov
 }
 
 func (a *SwiftAdapter) fetchFromGitHub(ctx context.Context, pkgName, cleanPkg, version string) (*model.PackageProvenance, string, error) {
@@ -296,31 +285,9 @@ func (a *SwiftAdapter) fetchFromGitHub(ctx context.Context, pkgName, cleanPkg, v
 	}
 
 	// Fetch releases
-	relURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=30", owner, repo)
-	relReq, err := http.NewRequestWithContext(ctx, "GET", relURL, nil)
-	var releases []struct {
-		TagName     string    `json:"tag_name"`
-		PublishedAt time.Time `json:"published_at"`
-		TarballURL  string    `json:"tarball_url"`
-	}
-	if err == nil {
-		if ghToken != "" {
-			relReq.Header.Set("Authorization", "Bearer "+ghToken)
-		}
-		relReq.Header.Set("User-Agent", "Argus/1.0")
-		if relResp, err := a.client.Do(relReq); err == nil {
-			defer relResp.Body.Close()
-			if relResp.StatusCode == http.StatusOK {
-				relBody, err := readBoundedResponse(relResp.Body, defaultRegistryMaxBytes)
-				if err != nil {
-					if errors.Is(err, ErrResponseTooLarge) {
-						return nil, "", fmt.Errorf("failed to read github releases response for swift package: %w", err)
-					}
-				} else {
-					_ = json.Unmarshal(relBody, &releases)
-				}
-			}
-		}
+	releases, err := a.fetchGitHubReleases(ctx, owner, repo, ghToken)
+	if err != nil {
+		return nil, "", err
 	}
 
 	targetVersion := version
@@ -349,28 +316,51 @@ func (a *SwiftAdapter) fetchFromGitHub(ctx context.Context, pkgName, cleanPkg, v
 	if latestRelTime.IsZero() {
 		latestRelTime = ghRepo.UpdatedAt
 	}
-
-	totalReleases := len(releases)
-	if totalReleases == 0 {
-		totalReleases = 1
-	}
+	totalReleases := max(1, len(releases))
 
 	prov := &model.PackageProvenance{
-		Name:                   pkgName,
-		Ecosystem:              model.EcosystemSwift,
-		ResolvedVersion:        targetVersion,
-		TotalReleases:          totalReleases,
-		IsScoped:               true,
-		AuthorName:             ghRepo.Owner.Login,
-		RepositoryURL:          ghRepo.HTMLURL,
-		FirstReleaseDate:       ghRepo.CreatedAt,
-		LatestReleaseDate:      latestRelTime,
-		TarballURL:             targetTarball,
-		VCSStatus:              model.VCSStatusVerified,
-		RepositoryManifestName: ghRepo.Name,
-		RepositoryAgeMonths:    int(time.Since(ghRepo.CreatedAt).Hours() / 24 / 30),
+		Name: pkgName, Ecosystem: model.EcosystemSwift, ResolvedVersion: targetVersion,
+		TotalReleases: totalReleases, IsScoped: true, AuthorName: ghRepo.Owner.Login,
+		RepositoryURL: ghRepo.HTMLURL, FirstReleaseDate: ghRepo.CreatedAt,
+		LatestReleaseDate: latestRelTime, TarballURL: targetTarball,
+		VCSStatus: model.VCSStatusVerified, RepositoryManifestName: ghRepo.Name,
+		RepositoryAgeMonths: int(time.Since(ghRepo.CreatedAt).Hours() / 24 / 30),
 	}
+	return prov, fmt.Sprintf("\"gh-%s-%s\"", ghRepo.FullName, targetVersion), nil
+}
 
-	etag := fmt.Sprintf("\"gh-%s-%s\"", ghRepo.FullName, targetVersion)
-	return prov, etag, nil
+type githubReleaseItem struct {
+	TagName     string    `json:"tag_name"`
+	PublishedAt time.Time `json:"published_at"`
+	TarballURL  string    `json:"tarball_url"`
+}
+
+func (a *SwiftAdapter) fetchGitHubReleases(ctx context.Context, owner, repo, ghToken string) ([]githubReleaseItem, error) {
+	relURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=30", owner, repo)
+	relReq, err := http.NewRequestWithContext(ctx, "GET", relURL, nil)
+	if err != nil {
+		return nil, nil
+	}
+	if ghToken != "" {
+		relReq.Header.Set("Authorization", "Bearer "+ghToken)
+	}
+	relReq.Header.Set("User-Agent", "Argus/1.0")
+	relResp, err := a.client.Do(relReq)
+	if err != nil {
+		return nil, nil
+	}
+	defer func() { _ = relResp.Body.Close() }()
+	if relResp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	relBody, err := readBoundedResponse(relResp.Body, defaultRegistryMaxBytes)
+	if err != nil {
+		if errors.Is(err, ErrResponseTooLarge) {
+			return nil, fmt.Errorf("failed to read github releases response for swift package: %w", err)
+		}
+		return nil, nil
+	}
+	var releases []githubReleaseItem
+	_ = json.Unmarshal(relBody, &releases)
+	return releases, nil
 }

@@ -1,12 +1,8 @@
 package quarry
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -229,88 +225,72 @@ func CompileRule(r *Rule) (*CompiledRule, error) {
 			Name:     step.Step,
 			Matchers: make([]CompiledMatcher, len(step.Events)),
 		}
-
 		for j, em := range step.Events {
-			cm := CompiledMatcher{
-				Raw:                  em,
-				NormLayer:            NormalizeLayer(em.Layer),
-				Ecosystem:            NormalizeEcosystem(em.Ecosystem),
-				DestNotIn:            em.DestNotIn,
-				DestIn:               em.DestIn,
-				CheckSlopsquat:       em.CheckSlopsquat,
-				MaxAgeHours:          em.MaxAgeHours,
-				MaxDownloads:         em.MaxDownloads,
-				SuspiciousHookAccess: em.SuspiciousHookAccess,
+			cm, err := compileEventMatcher(r.Name, i, em)
+			if err != nil {
+				return nil, err
 			}
-
-			if em.Action != "" {
-				// Escape or regex compile
-				re, err := regexp.Compile("(?i)^(" + em.Action + ")$")
-				if err != nil {
-					return nil, fmt.Errorf("rule %q step %d invalid action regex %q: %w", r.Name, i, em.Action, err)
-				}
-				cm.ActionRegex = re
-			}
-
-			if em.PathMatches != "" {
-				re, err := regexp.Compile("(?i)" + em.PathMatches)
-				if err != nil {
-					return nil, fmt.Errorf("rule %q step %d invalid path_matches regex %q: %w", r.Name, i, em.PathMatches, err)
-				}
-				cm.PathRegex = re
-			}
-
-			if em.ToolMatches != "" {
-				re, err := regexp.Compile("(?i)^(" + em.ToolMatches + ")$")
-				if err != nil {
-					return nil, fmt.Errorf("rule %q step %d invalid tool_matches regex %q: %w", r.Name, i, em.ToolMatches, err)
-				}
-				cm.ToolRegex = re
-			}
-
-			if em.CommandMatches != "" {
-				re, err := regexp.Compile("(?i)" + em.CommandMatches)
-				if err != nil {
-					return nil, fmt.Errorf("rule %q step %d invalid command_matches regex %q: %w", r.Name, i, em.CommandMatches, err)
-				}
-				cm.CommandRegex = re
-			}
-
-			pkgPattern := em.PackageMatches
-			if pkgPattern == "" {
-				pkgPattern = em.PackageNameMatches
-			}
-			if pkgPattern != "" {
-				re, err := regexp.Compile("(?i)" + pkgPattern)
-				if err != nil {
-					return nil, fmt.Errorf("rule %q step %d invalid package_matches regex %q: %w", r.Name, i, pkgPattern, err)
-				}
-				cm.PackageRegex = re
-			}
-
-			if em.VulnerableVersions != "" {
-				vcs, err := ParseVersionConstraintSet(em.VulnerableVersions)
-				if err != nil {
-					return nil, fmt.Errorf("rule %q step %d invalid vulnerable_versions %q: %w", r.Name, i, em.VulnerableVersions, err)
-				}
-				cm.VulnerableVersions = vcs
-			}
-
-			if em.HookMatches != "" {
-				re, err := regexp.Compile("(?i)" + em.HookMatches)
-				if err != nil {
-					return nil, fmt.Errorf("rule %q step %d invalid hook_matches regex %q: %w", r.Name, i, em.HookMatches, err)
-				}
-				cm.HookRegex = re
-			}
-
 			cs.Matchers[j] = cm
 		}
-
 		cr.Steps[i] = cs
 	}
 
 	return cr, nil
+}
+
+func compileEventMatcher(ruleName string, stepIdx int, em EventMatcher) (CompiledMatcher, error) {
+	cm := CompiledMatcher{
+		Raw:                  em,
+		NormLayer:            NormalizeLayer(em.Layer),
+		Ecosystem:            NormalizeEcosystem(em.Ecosystem),
+		DestNotIn:            em.DestNotIn,
+		DestIn:               em.DestIn,
+		CheckSlopsquat:       em.CheckSlopsquat,
+		MaxAgeHours:          em.MaxAgeHours,
+		MaxDownloads:         em.MaxDownloads,
+		SuspiciousHookAccess: em.SuspiciousHookAccess,
+	}
+	var err error
+	if em.Action != "" {
+		if cm.ActionRegex, err = regexp.Compile("(?i)^(" + em.Action + ")$"); err != nil {
+			return cm, fmt.Errorf("rule %q step %d invalid action regex %q: %w", ruleName, stepIdx, em.Action, err)
+		}
+	}
+	if em.PathMatches != "" {
+		if cm.PathRegex, err = regexp.Compile("(?i)" + em.PathMatches); err != nil {
+			return cm, fmt.Errorf("rule %q step %d invalid path_matches regex %q: %w", ruleName, stepIdx, em.PathMatches, err)
+		}
+	}
+	if em.ToolMatches != "" {
+		if cm.ToolRegex, err = regexp.Compile("(?i)^(" + em.ToolMatches + ")$"); err != nil {
+			return cm, fmt.Errorf("rule %q step %d invalid tool_matches regex %q: %w", ruleName, stepIdx, em.ToolMatches, err)
+		}
+	}
+	if em.CommandMatches != "" {
+		if cm.CommandRegex, err = regexp.Compile("(?i)" + em.CommandMatches); err != nil {
+			return cm, fmt.Errorf("rule %q step %d invalid command_matches regex %q: %w", ruleName, stepIdx, em.CommandMatches, err)
+		}
+	}
+	pkgPattern := em.PackageMatches
+	if pkgPattern == "" {
+		pkgPattern = em.PackageNameMatches
+	}
+	if pkgPattern != "" {
+		if cm.PackageRegex, err = regexp.Compile("(?i)" + pkgPattern); err != nil {
+			return cm, fmt.Errorf("rule %q step %d invalid package_matches regex %q: %w", ruleName, stepIdx, pkgPattern, err)
+		}
+	}
+	if em.VulnerableVersions != "" {
+		if cm.VulnerableVersions, err = ParseVersionConstraintSet(em.VulnerableVersions); err != nil {
+			return cm, fmt.Errorf("rule %q step %d invalid vulnerable_versions %q: %w", ruleName, stepIdx, em.VulnerableVersions, err)
+		}
+	}
+	if em.HookMatches != "" {
+		if cm.HookRegex, err = regexp.Compile("(?i)" + em.HookMatches); err != nil {
+			return cm, fmt.Errorf("rule %q step %d invalid hook_matches regex %q: %w", ruleName, stepIdx, em.HookMatches, err)
+		}
+	}
+	return cm, nil
 }
 
 // Matches checks whether an Event satisfies this compiled matcher.
@@ -318,163 +298,130 @@ func (cm *CompiledMatcher) Matches(e *Event) bool {
 	if e == nil {
 		return false
 	}
+	if !cm.matchesExecutionContext(e) {
+		return false
+	}
+	if !cm.matchesDestinationAndEcosystem(e) {
+		return false
+	}
+	return cm.matchesPackageAndHook(e)
+}
 
-	// 1. Layer check
+func (cm *CompiledMatcher) matchesExecutionContext(e *Event) bool {
 	if cm.NormLayer != "" && NormalizeLayer(string(e.Layer)) != cm.NormLayer {
 		return false
 	}
-
-	// 2. Action check
 	if cm.ActionRegex != nil {
-		matched := cm.ActionRegex.MatchString(e.Action)
-		if !matched && e.Tool != "" {
-			matched = cm.ActionRegex.MatchString(e.Tool)
-		}
+		matched := cm.ActionRegex.MatchString(e.Action) || (e.Tool != "" && cm.ActionRegex.MatchString(e.Tool))
 		if !matched {
 			return false
 		}
 	}
+	if cm.PathRegex != nil && !cm.matchesPath(e) {
+		return false
+	}
+	if cm.ToolRegex != nil && (e.Tool == "" || !cm.ToolRegex.MatchString(e.Tool)) {
+		return false
+	}
+	if cm.CommandRegex != nil && (e.Command == "" || !cm.CommandRegex.MatchString(e.Command)) {
+		return false
+	}
+	return true
+}
 
-	// 3. Path check
-	if cm.PathRegex != nil {
-		matched := false
-		if e.Path != "" && cm.PathRegex.MatchString(e.Path) {
-			matched = true
-		} else if e.Command != "" && cm.PathRegex.MatchString(e.Command) {
-			matched = true
-		} else if e.Args != nil {
-			if p, ok := e.Args["path"].(string); ok && cm.PathRegex.MatchString(p) {
-				matched = true
-			} else if p, ok := e.Args["file"].(string); ok && cm.PathRegex.MatchString(p) {
-				matched = true
-			}
+func (cm *CompiledMatcher) matchesPath(e *Event) bool {
+	if (e.Path != "" && cm.PathRegex.MatchString(e.Path)) || (e.Command != "" && cm.PathRegex.MatchString(e.Command)) {
+		return true
+	}
+	if e.Args != nil {
+		if p, ok := e.Args["path"].(string); ok && cm.PathRegex.MatchString(p) {
+			return true
 		}
-		if !matched {
-			return false
+		if p, ok := e.Args["file"].(string); ok && cm.PathRegex.MatchString(p) {
+			return true
 		}
 	}
+	return false
+}
 
-	// 4. Tool check
-	if cm.ToolRegex != nil {
-		if e.Tool == "" || !cm.ToolRegex.MatchString(e.Tool) {
-			return false
-		}
+func (cm *CompiledMatcher) matchesDestinationAndEcosystem(e *Event) bool {
+	if len(cm.DestIn) > 0 && (e.Destination == "" || !matchesAnyDestination(e.Destination, cm.DestIn)) {
+		return false
 	}
-
-	// 5. Command check
-	if cm.CommandRegex != nil {
-		if e.Command == "" || !cm.CommandRegex.MatchString(e.Command) {
-			return false
-		}
+	if len(cm.DestNotIn) > 0 && (e.Destination == "" || matchesAnyDestination(e.Destination, cm.DestNotIn)) {
+		return false
 	}
-
-	// 6. DestIn check
-	if len(cm.DestIn) > 0 {
-		if e.Destination == "" {
-			return false
-		}
-		if !matchesAnyDestination(e.Destination, cm.DestIn) {
-			return false
-		}
-	}
-
-	// 7. DestNotIn check
-	if len(cm.DestNotIn) > 0 {
-		if e.Destination == "" {
-			return false
-		}
-		if matchesAnyDestination(e.Destination, cm.DestNotIn) {
-			return false
-		}
-	}
-
-	// 7b. Ecosystem check (fail-closed if event omits ecosystem)
 	if cm.Ecosystem != "" {
 		if evEco := NormalizeEcosystem(e.GetEcosystem()); evEco != "" && evEco != cm.Ecosystem {
 			return false
 		}
 	}
+	return true
+}
 
-	// 8. PackageMatches check (with PEP 503 PyPI & crates.io separator canonicalization)
-	if cm.PackageRegex != nil {
-		pkgName := e.GetPackageName()
-		if pkgName == "" {
-			return false
-		}
-		matched := cm.PackageRegex.MatchString(pkgName)
-		if !matched {
-			effectiveEco := NormalizeEcosystem(e.GetEcosystem())
-			if effectiveEco == "" {
-				effectiveEco = cm.Ecosystem
-			}
-			switch effectiveEco {
-			case "pypi":
-				matched = cm.PackageRegex.MatchString(NormalizePyPIName(pkgName))
-			case "cargo":
-				matched = cm.PackageRegex.MatchString(NormalizeCargoName(pkgName))
-			}
-		}
-		if !matched {
-			return false
-		}
+func (cm *CompiledMatcher) matchesPackageAndHook(e *Event) bool {
+	if cm.PackageRegex != nil && !cm.matchesPackageRegex(e) {
+		return false
 	}
-
-	// 8b. VulnerableVersions check (fail-closed if unpinned/unparseable)
-	if cm.VulnerableVersions != nil {
-		if !cm.VulnerableVersions.Matches(e.GetPackageVersion()) {
-			return false
-		}
+	if cm.VulnerableVersions != nil && !cm.VulnerableVersions.Matches(e.GetPackageVersion()) {
+		return false
 	}
-
-	// 9. CheckSlopsquat check
 	if cm.CheckSlopsquat {
 		pkgName := e.GetPackageName()
 		if pkgName == "" {
 			return false
 		}
-		isSlop, _, _ := DetectNameHallucination(pkgName)
-		if !isSlop {
+		if isSlop, _, _ := DetectNameHallucination(pkgName); !isSlop {
 			return false
 		}
 	}
-
-	// 10. MaxAgeHours check
 	if cm.MaxAgeHours != nil {
-		age, ok := e.GetPackageAgeHours()
-		if !ok || age >= float64(*cm.MaxAgeHours) {
+		if age, ok := e.GetPackageAgeHours(); !ok || age >= float64(*cm.MaxAgeHours) {
 			return false
 		}
 	}
-
-	// 11. MaxDownloads check
 	if cm.MaxDownloads != nil {
-		downloads, ok := e.GetDownloads()
-		if !ok || downloads > int64(*cm.MaxDownloads) {
+		if downloads, ok := e.GetDownloads(); !ok || downloads > int64(*cm.MaxDownloads) {
 			return false
 		}
 	}
-
-	// 12. SuspiciousHookAccess check
 	if cm.SuspiciousHookAccess {
 		hookScript := e.GetHookScript()
 		if hookScript == "" {
 			return false
 		}
-		suspicious, _ := DetectSuspiciousLifecycleHook(hookScript)
-		if !suspicious {
+		if suspicious, _ := DetectSuspiciousLifecycleHook(hookScript); !suspicious {
 			return false
 		}
 	}
-
-	// 13. HookMatches check
 	if cm.HookRegex != nil {
 		hookScript := e.GetHookScript()
 		if hookScript == "" || !cm.HookRegex.MatchString(hookScript) {
 			return false
 		}
 	}
-
 	return true
+}
+
+func (cm *CompiledMatcher) matchesPackageRegex(e *Event) bool {
+	pkgName := e.GetPackageName()
+	if pkgName == "" {
+		return false
+	}
+	if cm.PackageRegex.MatchString(pkgName) {
+		return true
+	}
+	effectiveEco := NormalizeEcosystem(e.GetEcosystem())
+	if effectiveEco == "" {
+		effectiveEco = cm.Ecosystem
+	}
+	switch effectiveEco {
+	case "pypi":
+		return cm.PackageRegex.MatchString(NormalizePyPIName(pkgName))
+	case "cargo":
+		return cm.PackageRegex.MatchString(NormalizeCargoName(pkgName))
+	}
+	return false
 }
 
 // matchesAnyDestination checks if destination matches any rule destination (supporting host suffixes, IPs, CIDRs).
@@ -516,122 +463,3 @@ func (cs *CompiledStep) Matches(e *Event) bool {
 }
 
 // ParseRule parses a single Quarry YAML rule.
-func ParseRule(data []byte) (*Rule, error) {
-	var r Rule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal quarry rule YAML: %w", err)
-	}
-	return &r, nil
-}
-
-// ParseRules parses one or multiple Quarry YAML rules from bytes (supports multi-document YAML).
-func ParseRules(data []byte) ([]*Rule, error) {
-	return parseRules(data, false)
-}
-
-// ParseRulesStrict parses one or multiple Quarry YAML rules using strict KnownFields(true)
-// decoding to reject unknown or misspelled keys in detached rule packs.
-func ParseRulesStrict(data []byte) ([]*Rule, error) {
-	return parseRules(data, true)
-}
-
-func parseRules(data []byte, strict bool) ([]*Rule, error) {
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	var rules []*Rule
-
-	type strictRuleSchema struct {
-		Name           string         `yaml:"name"`
-		Version        yaml.Node      `yaml:"version"`
-		Description    string         `yaml:"description,omitempty"`
-		Severity       string         `yaml:"severity,omitempty"`
-		Window         string         `yaml:"window"`
-		SessionWindow  string         `yaml:"session_window,omitempty"`
-		Action         string         `yaml:"action"`
-		CausalSequence []SequenceStep `yaml:"causal_sequence"`
-	}
-
-	for {
-		var doc yaml.Node
-		err := decoder.Decode(&doc)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to decode quarry rule: %w", err)
-		}
-		if doc.Kind == 0 || len(doc.Content) == 0 {
-			continue
-		}
-		if strict {
-			var probe strictRuleSchema
-			if err := decodeNodeStrict(&doc, &probe); err != nil {
-				return nil, fmt.Errorf("strict quarry rule validation failed: %w", err)
-			}
-		}
-		var r Rule
-		if err := doc.Decode(&r); err != nil {
-			return nil, fmt.Errorf("failed to decode quarry rule: %w", err)
-		}
-		if r.Name != "" {
-			rules = append(rules, &r)
-		}
-	}
-
-	if len(rules) == 0 {
-		return nil, fmt.Errorf("no valid quarry rules found in payload")
-	}
-	return rules, nil
-}
-
-func decodeNodeStrict(node *yaml.Node, out any) error {
-	raw, err := yaml.Marshal(node)
-	if err != nil {
-		return err
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	return dec.Decode(out)
-}
-
-// LoadRuleFromFile reads and parses a Quarry rule from a file.
-func LoadRuleFromFile(filePath string) (*Rule, error) {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read rule file %s: %w", filePath, err)
-	}
-	return ParseRule(data)
-}
-
-// LoadRulesFromDir recursively discovers and loads all .yaml/.yml rule files from a directory.
-func LoadRulesFromDir(dirPath string) ([]*Rule, error) {
-	var rules []*Rule
-	err := filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(path))
-		if ext == ".yaml" || ext == ".yml" {
-			parsed, err := ParseRulesFromFile(path)
-			if err == nil && len(parsed) > 0 {
-				rules = append(rules, parsed...)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to walk rules directory %s: %w", dirPath, err)
-	}
-	return rules, nil
-}
-
-// ParseRulesFromFile loads one or more rules from a single file.
-func ParseRulesFromFile(filePath string) ([]*Rule, error) {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, err
-	}
-	return ParseRules(data)
-}

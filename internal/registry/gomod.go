@@ -60,123 +60,118 @@ type goModInfoDoc struct {
 func (a *GoModAdapter) FetchProvenance(ctx context.Context, pkgName, version string) (*model.PackageProvenance, string, error) {
 	escapedMod := escapeModulePath(pkgName)
 
-	targetVersion := version
-	var releaseTime time.Time
-
-	// 1. Resolve Target Version and Timestamp
-	if targetVersion == "" || targetVersion == "latest" {
-		latestURL := fmt.Sprintf("%s/%s/@latest", a.proxyURL, escapedMod)
-		req, err := http.NewRequestWithContext(ctx, "GET", latestURL, nil)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to create @latest request: %w", err)
-		}
-		req.Header.Set("User-Agent", "Argus/1.0")
-
-		resp, err := a.client.Do(req)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to query go proxy @latest: %w", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, "", fmt.Errorf("module %q not found on go proxy", pkgName)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, "", fmt.Errorf("go proxy returned HTTP %d for @latest", resp.StatusCode)
-		}
-
-		body, err := readBoundedResponse(resp.Body, 1024*1024)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to read @latest body: %w", err)
-		}
-
-		var info goModInfoDoc
-		if err := json.Unmarshal(body, &info); err != nil {
-			return nil, "", fmt.Errorf("failed to parse @latest json: %w", err)
-		}
-		targetVersion = info.Version
-		releaseTime = info.Time
-	} else {
-		// Normalise version tag if missing 'v'
-		if !strings.HasPrefix(targetVersion, "v") {
-			targetVersion = "v" + targetVersion
-		}
-		infoURL := fmt.Sprintf("%s/%s/@v/%s.info", a.proxyURL, escapedMod, escapeModulePath(targetVersion))
-		req, err := http.NewRequestWithContext(ctx, "GET", infoURL, nil)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to create version info request: %w", err)
-		}
-		req.Header.Set("User-Agent", "Argus/1.0")
-
-		resp, err := a.client.Do(req)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to query go proxy version info: %w", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, "", fmt.Errorf("module %q version %q not found on go proxy", pkgName, targetVersion)
-		}
-		if resp.StatusCode == http.StatusOK {
-			body, err := readBoundedResponse(resp.Body, 1024*1024)
-			if err != nil {
-				if errors.Is(err, ErrResponseTooLarge) {
-					return nil, "", fmt.Errorf("failed to read go proxy version info: %w", err)
-				}
-			} else {
-				var info goModInfoDoc
-				if err := json.Unmarshal(body, &info); err == nil {
-					releaseTime = info.Time
-				}
-			}
-		}
+	targetVersion, releaseTime, err := a.resolveGoModVersion(ctx, pkgName, escapedMod, version)
+	if err != nil {
+		return nil, "", err
 	}
 
-	// 2. Fetch Version List for Release Velocity
-	totalReleases := 1
-	var firstReleaseTime time.Time
-	listURL := fmt.Sprintf("%s/%s/@v/list", a.proxyURL, escapedMod)
-	if req, err := http.NewRequestWithContext(ctx, "GET", listURL, nil); err == nil {
-		req.Header.Set("User-Agent", "Argus/1.0")
-		if resp, err := a.client.Do(req); err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				scanner := bufio.NewScanner(io.LimitReader(resp.Body, 2*1024*1024))
-				count := 0
-				for scanner.Scan() {
-					line := strings.TrimSpace(scanner.Text())
-					if line != "" {
-						count++
-					}
-				}
-				if count > 0 {
-					totalReleases = count
-				}
-			}
-		}
-	}
-
+	totalReleases := a.fetchGoModReleaseCount(ctx, escapedMod)
 	prov := &model.PackageProvenance{
 		Name:              pkgName,
 		Ecosystem:         model.EcosystemGo,
 		ResolvedVersion:   targetVersion,
-		FirstReleaseDate:  firstReleaseTime,
+		FirstReleaseDate:  releaseTime,
 		LatestReleaseDate: releaseTime,
 		TotalReleases:     totalReleases,
 		TarballURL:        fmt.Sprintf("%s/%s/@v/%s.zip", a.proxyURL, escapedMod, escapeModulePath(targetVersion)),
 	}
 
-	if prov.FirstReleaseDate.IsZero() {
-		prov.FirstReleaseDate = releaseTime
+	prov.InGoChecksumDB, prov.IntegrityHash, prov.GoModIntegrityHash = a.lookupChecksumDB(ctx, pkgName, targetVersion)
+	prov.RepositoryURL, prov.AuthorName = a.resolveVCS(ctx, pkgName)
+	return prov, "", nil
+}
+
+func (a *GoModAdapter) resolveGoModVersion(ctx context.Context, pkgName, escapedMod, version string) (string, time.Time, error) {
+	if version == "" || version == "latest" {
+		latestURL := fmt.Sprintf("%s/%s/@latest", a.proxyURL, escapedMod)
+		req, err := http.NewRequestWithContext(ctx, "GET", latestURL, nil)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("failed to create @latest request: %w", err)
+		}
+		req.Header.Set("User-Agent", "Argus/1.0")
+		resp, err := a.client.Do(req)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("failed to query go proxy @latest: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode == http.StatusNotFound {
+			return "", time.Time{}, fmt.Errorf("module %q not found on go proxy", pkgName)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", time.Time{}, fmt.Errorf("go proxy returned HTTP %d for @latest", resp.StatusCode)
+		}
+		body, err := readBoundedResponse(resp.Body, 1024*1024)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("failed to read @latest body: %w", err)
+		}
+		var info goModInfoDoc
+		if err := json.Unmarshal(body, &info); err != nil {
+			return "", time.Time{}, fmt.Errorf("failed to parse @latest json: %w", err)
+		}
+		return info.Version, info.Time, nil
 	}
 
-	// 3. Query Checksum Database (sum.golang.org)
-	prov.InGoChecksumDB, prov.IntegrityHash, prov.GoModIntegrityHash = a.lookupChecksumDB(ctx, pkgName, targetVersion)
+	targetVersion := version
+	if !strings.HasPrefix(targetVersion, "v") {
+		targetVersion = "v" + targetVersion
+	}
+	infoURL := fmt.Sprintf("%s/%s/@v/%s.info", a.proxyURL, escapedMod, escapeModulePath(targetVersion))
+	req, err := http.NewRequestWithContext(ctx, "GET", infoURL, nil)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to create version info request: %w", err)
+	}
+	req.Header.Set("User-Agent", "Argus/1.0")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to query go proxy version info: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", time.Time{}, fmt.Errorf("module %q version %q not found on go proxy", pkgName, targetVersion)
+	}
+	var releaseTime time.Time
+	if resp.StatusCode == http.StatusOK {
+		body, err := readBoundedResponse(resp.Body, 1024*1024)
+		if err != nil {
+			if errors.Is(err, ErrResponseTooLarge) {
+				return "", time.Time{}, fmt.Errorf("failed to read go proxy version info: %w", err)
+			}
+		} else {
+			var info goModInfoDoc
+			if err := json.Unmarshal(body, &info); err == nil {
+				releaseTime = info.Time
+			}
+		}
+	}
+	return targetVersion, releaseTime, nil
+}
 
-	// 4. Resolve VCS Repository URL and Author
-	prov.RepositoryURL, prov.AuthorName = a.resolveVCS(ctx, pkgName)
-
-	return prov, "", nil
+func (a *GoModAdapter) fetchGoModReleaseCount(ctx context.Context, escapedMod string) int {
+	listURL := fmt.Sprintf("%s/%s/@v/list", a.proxyURL, escapedMod)
+	req, err := http.NewRequestWithContext(ctx, "GET", listURL, nil)
+	if err != nil {
+		return 1
+	}
+	req.Header.Set("User-Agent", "Argus/1.0")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return 1
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	scanner := bufio.NewScanner(io.LimitReader(resp.Body, 2*1024*1024))
+	count := 0
+	for scanner.Scan() {
+		if strings.TrimSpace(scanner.Text()) != "" {
+			count++
+		}
+	}
+	if count > 0 {
+		return count
+	}
+	return 1
 }
 
 // lookupChecksumDB queries sum.golang.org/lookup/{module}@{version} to verify cryptographic inclusion
@@ -193,7 +188,7 @@ func (a *GoModAdapter) lookupChecksumDB(ctx context.Context, module, version str
 	if err != nil {
 		return false, "", ""
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return false, "", ""
@@ -244,7 +239,7 @@ func (a *GoModAdapter) resolveVCS(ctx context.Context, module string) (string, s
 	if err == nil {
 		req.Header.Set("User-Agent", "Argus/1.0")
 		if resp, err := a.client.Do(req); err == nil {
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 			if resp.StatusCode == http.StatusOK {
 				body, err := readBoundedResponse(resp.Body, 64*1024)
 				if err == nil {

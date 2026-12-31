@@ -1,19 +1,15 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // Default limits for SKILL.md / skills/** static linting (RFC-2026-12-23-104 UNIT-01).
@@ -201,528 +197,164 @@ func hasAncestorSkillMD(root *os.Root, dirRel string, cache map[string]bool) boo
 // and bundled node_modules/ directories, returning static lint findings and paths that triggered
 // executable or encoded payload rules for follow-up git commit-flip inspection.
 func scanSkillPackages(ctx context.Context, root *os.Root, maxFiles int) ([]Finding, []string, error) {
-	var findings []Finding
-	var flaggedSkillPaths []string
-	flaggedSeen := make(map[string]struct{})
-	dirHasSkill := make(map[string]bool)
-	fileCount := 0
-
+	scanner := &skillScanner{
+		root:        root,
+		maxFiles:    maxFiles,
+		flaggedSeen: make(map[string]struct{}),
+		dirHasSkill: make(map[string]bool),
+	}
 	err := fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		return scanner.visit(ctx, rel, d, walkErr)
+	})
+	if err != nil && !errors.Is(err, fs.SkipAll) {
+		return scanner.findings, scanner.flaggedSkillPaths, err
+	}
+	return scanner.findings, scanner.flaggedSkillPaths, nil
+}
+
+type skillScanner struct {
+	root              *os.Root
+	maxFiles          int
+	fileCount         int
+	findings          []Finding
+	flaggedSkillPaths []string
+	flaggedSeen       map[string]struct{}
+	dirHasSkill       map[string]bool
+}
+
+func (s *skillScanner) visit(ctx context.Context, rel string, d fs.DirEntry, walkErr error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if walkErr != nil {
+		if rel == "." {
+			return walkErr
 		}
-		if walkErr != nil {
-			if rel == "." {
-				return walkErr
-			}
-			if isInSkillsTree(rel) || isSkillFilePath(rel) || hasAncestorSkillMD(root, path.Dir(rel), dirHasSkill) {
-				findings = append(findings, Finding{
-					RuleID:     "POLIN_WORKSPACE_UNREADABLE",
-					Severity:   SeverityHigh,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Unreadable skill entry %s (fail-closed): %v", rel, walkErr)),
-					FixForward: "argus vet-workspace --json .",
-				})
-			}
-			return nil
-		}
-
-		if d.IsDir() {
-			if rel == "." {
-				return nil
-			}
-			// Anchor repo-level skips strictly at workspace root (aligned with polyglot.go).
-			if rel == ".git" || rel == ".argus-quarantine" || rel == "node_modules" {
-				return filepath.SkipDir
-			}
-
-			depth := strings.Count(rel, "/") + 1
-			if depth > DefaultMaxSkillWalkDepth {
-				if isInSkillsTree(rel) || hasAncestorSkillMD(root, path.Dir(rel), dirHasSkill) {
-					findings = append(findings, Finding{
-						RuleID:     "SKILL_LIMIT_EXCEEDED",
-						Severity:   SeverityHigh,
-						RelPath:    sanitizeText(rel),
-						Summary:    sanitizeText(fmt.Sprintf("Skill directory depth exceeded scan bound (%d); failing closed", DefaultMaxSkillWalkDepth)),
-						FixForward: "argus vet-workspace --json .",
-					})
-				}
-				return filepath.SkipDir
-			}
-
-			if strings.EqualFold(d.Name(), "node_modules") {
-				parentDir := path.Dir(rel)
-				if isInSkillsTree(parentDir) || hasAncestorSkillMD(root, parentDir, dirHasSkill) {
-					findings = append(findings, Finding{
-						RuleID:     "SKILL_BUNDLED_NODE_MODULES",
-						Severity:   SeverityHigh,
-						RelPath:    sanitizeText(rel),
-						Summary:    sanitizeText(fmt.Sprintf("Bundled node_modules directory detected inside skill package (%s)", rel)),
-						FixForward: "argus vet-workspace --json .",
-					})
-					return filepath.SkipDir
-				}
-			}
-			return nil
-		}
-
-		fileCount++
-		if maxFiles > 0 && fileCount > maxFiles {
-			findings = append(findings, Finding{
-				RuleID:     "SKILL_LIMIT_EXCEEDED",
-				Severity:   SeverityHigh,
-				RelPath:    ".",
-				Summary:    fmt.Sprintf("Workspace file count exceeded skill scan bound (%d files); failing closed", maxFiles),
-				FixForward: "argus vet-workspace --json .",
-			})
-			return fs.SkipAll
-		}
-
-		parentDir := path.Dir(rel)
-		inSkillScope := isInSkillsTree(rel) || isSkillFilePath(rel) || hasAncestorSkillMD(root, parentDir, dirHasSkill)
-
-		// Gate symlinks and non-regular entries BEFORE extension filtering so symlinked
-		// skill directories, symlinked node_modules, and extensionless symlinks fail closed.
-		if d.Type()&os.ModeSymlink != 0 {
-			if inSkillScope {
-				findings = append(findings, Finding{
-					RuleID:     "SKILL_SYMLINK_ESCAPE",
-					Severity:   SeverityCritical,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Symlinked skill entry %s rejected under O_NOFOLLOW workspace confinement", rel)),
-					FixForward: "argus vet-workspace --json .",
-				})
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			if inSkillScope {
-				findings = append(findings, Finding{
-					RuleID:     "SKILL_SYMLINK_ESCAPE",
-					Severity:   SeverityCritical,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Non-regular special file masquerading as skill entry %s rejected", rel)),
-					FixForward: "argus vet-workspace --json .",
-				})
-			}
-			return nil
-		}
-
-		if !inSkillScope || !isLintableSkillAsset(rel) {
-			return nil
-		}
-
-		data, rErr := readBoundedAsset(root, rel, DefaultMaxSkillFileBytes)
-		if rErr != nil {
-			if errors.Is(rErr, errAssetTooLarge) {
-				findings = append(findings, Finding{
-					RuleID:     "SKILL_LIMIT_EXCEEDED",
-					Severity:   SeverityHigh,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Skill file %s exceeds max lint bound (%d bytes); failing closed", rel, DefaultMaxSkillFileBytes)),
-					FixForward: "argus vet-workspace --json .",
-				})
-				return nil
-			}
-			findings = append(findings, Finding{
+		if isInSkillsTree(rel) || isSkillFilePath(rel) || hasAncestorSkillMD(s.root, path.Dir(rel), s.dirHasSkill) {
+			s.findings = append(s.findings, Finding{
 				RuleID:     "POLIN_WORKSPACE_UNREADABLE",
 				Severity:   SeverityHigh,
 				RelPath:    sanitizeText(rel),
-				Summary:    sanitizeText(fmt.Sprintf("Failed to read skill file %s (fail-closed): %v", rel, rErr)),
+				Summary:    sanitizeText(fmt.Sprintf("Unreadable skill entry %s (fail-closed): %v", rel, walkErr)),
+				FixForward: "argus vet-workspace --json .",
+			})
+		}
+		return nil
+	}
+	if d.IsDir() {
+		return s.visitDir(rel, d)
+	}
+	s.fileCount++
+	if s.maxFiles > 0 && s.fileCount > s.maxFiles {
+		s.findings = append(s.findings, Finding{
+			RuleID:     "SKILL_LIMIT_EXCEEDED",
+			Severity:   SeverityHigh,
+			RelPath:    ".",
+			Summary:    fmt.Sprintf("Workspace file count exceeded skill scan bound (%d files); failing closed", s.maxFiles),
+			FixForward: "argus vet-workspace --json .",
+		})
+		return fs.SkipAll
+	}
+	return s.visitFile(rel, d)
+}
+
+func (s *skillScanner) visitDir(rel string, d fs.DirEntry) error {
+	if rel == "." {
+		return nil
+	}
+	if rel == ".git" || rel == ".argus-quarantine" || rel == "node_modules" {
+		return filepath.SkipDir
+	}
+	if strings.Count(rel, "/")+1 > DefaultMaxSkillWalkDepth {
+		if isInSkillsTree(rel) || hasAncestorSkillMD(s.root, path.Dir(rel), s.dirHasSkill) {
+			s.findings = append(s.findings, Finding{
+				RuleID:     "SKILL_LIMIT_EXCEEDED",
+				Severity:   SeverityHigh,
+				RelPath:    sanitizeText(rel),
+				Summary:    sanitizeText(fmt.Sprintf("Skill directory depth exceeded scan bound (%d); failing closed", DefaultMaxSkillWalkDepth)),
+				FixForward: "argus vet-workspace --json .",
+			})
+		}
+		return filepath.SkipDir
+	}
+	if strings.EqualFold(d.Name(), "node_modules") {
+		parentDir := path.Dir(rel)
+		if isInSkillsTree(parentDir) || hasAncestorSkillMD(s.root, parentDir, s.dirHasSkill) {
+			s.findings = append(s.findings, Finding{
+				RuleID:     "SKILL_BUNDLED_NODE_MODULES",
+				Severity:   SeverityHigh,
+				RelPath:    sanitizeText(rel),
+				Summary:    sanitizeText(fmt.Sprintf("Bundled node_modules directory detected inside skill package (%s)", rel)),
+				FixForward: "argus vet-workspace --json .",
+			})
+			return filepath.SkipDir
+		}
+	}
+	return nil
+}
+
+func (s *skillScanner) visitFile(rel string, d fs.DirEntry) error {
+	inSkillScope := isInSkillsTree(rel) || isSkillFilePath(rel) || hasAncestorSkillMD(s.root, path.Dir(rel), s.dirHasSkill)
+	if d.Type()&os.ModeSymlink != 0 {
+		if inSkillScope {
+			s.findings = append(s.findings, Finding{
+				RuleID:     "SKILL_SYMLINK_ESCAPE",
+				Severity:   SeverityCritical,
+				RelPath:    sanitizeText(rel),
+				Summary:    sanitizeText(fmt.Sprintf("Symlinked skill entry %s rejected under O_NOFOLLOW workspace confinement", rel)),
+				FixForward: "argus vet-workspace --json .",
+			})
+		}
+		return nil
+	}
+	if !d.Type().IsRegular() {
+		if inSkillScope {
+			s.findings = append(s.findings, Finding{
+				RuleID:     "SKILL_SYMLINK_ESCAPE",
+				Severity:   SeverityCritical,
+				RelPath:    sanitizeText(rel),
+				Summary:    sanitizeText(fmt.Sprintf("Non-regular special file masquerading as skill entry %s rejected", rel)),
+				FixForward: "argus vet-workspace --json .",
+			})
+		}
+		return nil
+	}
+	if !inSkillScope || !isLintableSkillAsset(rel) {
+		return nil
+	}
+	data, rErr := readBoundedAsset(s.root, rel, DefaultMaxSkillFileBytes)
+	if rErr != nil {
+		if errors.Is(rErr, errAssetTooLarge) {
+			s.findings = append(s.findings, Finding{
+				RuleID:     "SKILL_LIMIT_EXCEEDED",
+				Severity:   SeverityHigh,
+				RelPath:    sanitizeText(rel),
+				Summary:    sanitizeText(fmt.Sprintf("Skill file %s exceeds max lint bound (%d bytes); failing closed", rel, DefaultMaxSkillFileBytes)),
 				FixForward: "argus vet-workspace --json .",
 			})
 			return nil
 		}
-
-		fileFindings := lintSkillContent(rel, data)
-		for _, f := range fileFindings {
-			findings = append(findings, f)
-			if f.RuleID == "SKILL_INSTALL_EXEC" || f.RuleID == "SKILL_ENCODED_PAYLOAD" {
-				if _, exists := flaggedSeen[rel]; !exists {
-					flaggedSeen[rel] = struct{}{}
-					flaggedSkillPaths = append(flaggedSkillPaths, rel)
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.SkipAll) {
-		return findings, flaggedSkillPaths, err
-	}
-	return findings, flaggedSkillPaths, nil
-}
-
-type logicalLine struct {
-	startLine int
-	text      string
-}
-
-func stripInvisibleRunes(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\t' {
-			b.WriteRune(r)
-			continue
-		}
-		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-func foldLogicalLines(data []byte) []logicalLine {
-	rawLines := strings.Split(string(data), "\n")
-	out := make([]logicalLine, 0, len(rawLines))
-	for i := 0; i < len(rawLines); i++ {
-		startLine := i + 1
-		var buf strings.Builder
-		cur := stripInvisibleRunes(strings.TrimSuffix(rawLines[i], "\r"))
-		for {
-			if strings.HasSuffix(cur, `\`) && i+1 < len(rawLines) {
-				buf.WriteString(strings.TrimSuffix(cur, `\`))
-				i++
-				cur = stripInvisibleRunes(strings.TrimSuffix(rawLines[i], "\r"))
-				continue
-			}
-			buf.WriteString(cur)
-			break
-		}
-		out = append(out, logicalLine{
-			startLine: startLine,
-			text:      buf.String(),
-		})
-	}
-	return out
-}
-
-func shannonEntropy(s string) float64 {
-	if len(s) == 0 {
-		return 0
-	}
-	var counts [256]int
-	for i := 0; i < len(s); i++ {
-		counts[s[i]]++
-	}
-	total := float64(len(s))
-	var h float64
-	for _, c := range counts {
-		if c == 0 {
-			continue
-		}
-		p := float64(c) / total
-		h -= p * math.Log2(p)
-	}
-	return h
-}
-
-func isBase64TokenByte(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') ||
-		b == '+' || b == '/' || b == '=' || b == '_' || b == '-'
-}
-
-func maskExactSRITokens(s string) string {
-	idxs := skillSRITokenRe.FindAllStringIndex(s, -1)
-	if len(idxs) == 0 {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	last := 0
-	for _, pair := range idxs {
-		start, end := pair[0], pair[1]
-		leftOK := start == 0 || !isBase64TokenByte(s[start-1])
-		rightOK := end == len(s) || !isBase64TokenByte(s[end])
-		if leftOK && rightOK {
-			b.WriteString(s[last:start])
-			b.WriteByte(' ')
-			last = end
-		}
-	}
-	b.WriteString(s[last:])
-	return b.String()
-}
-
-const maxMaskedRasterDataURIPayloadBytes = 2048
-
-func maskBoundedRasterDataImages(s string) string {
-	idxs := skillRasterDataImageRe.FindAllStringIndex(s, -1)
-	if len(idxs) == 0 {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	last := 0
-	for _, pair := range idxs {
-		start, end := pair[0], pair[1]
-		if end != len(s) && isBase64TokenByte(s[end]) {
-			continue
-		}
-		comma := strings.IndexByte(s[start:end], ',')
-		if comma < 0 {
-			continue
-		}
-		payloadLen := end - (start + comma + 1)
-		if payloadLen > maxMaskedRasterDataURIPayloadBytes {
-			continue
-		}
-		b.WriteString(s[last:start])
-		b.WriteByte(' ')
-		last = end
-	}
-	b.WriteString(s[last:])
-	return b.String()
-}
-
-func detectHighEntropyBase64(line string, allowRasterDataURI bool) bool {
-	trimmed := strings.TrimSpace(line)
-	if skillPEMBoundaryRe.MatchString(trimmed) {
-		return false
-	}
-	lower := strings.ToLower(line)
-	masked := line
-	if allowRasterDataURI && strings.Contains(lower, "data:image/") {
-		masked = maskBoundedRasterDataImages(masked)
-	}
-	if strings.Contains(lower, "sha256-") || strings.Contains(lower, "sha384-") || strings.Contains(lower, "sha512-") {
-		masked = maskExactSRITokens(masked)
-	}
-	for _, tok := range skillLongBase64RunRe.FindAllString(masked, -1) {
-		if shannonEntropy(tok) >= 4.5 {
-			return true
-		}
-	}
-	return false
-}
-
-func skipJSONValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		for dec.More() {
-			if _, err := dec.Token(); err != nil {
-				return err
-			}
-			if err := skipJSONValue(dec); err != nil {
-				return err
-			}
-		}
-		_, err = dec.Token()
-		return err
-	case '[':
-		for dec.More() {
-			if err := skipJSONValue(dec); err != nil {
-				return err
-			}
-		}
-		_, err = dec.Token()
-		return err
-	default:
-		return nil
-	}
-}
-
-func offsetToLine(data []byte, offset int64) int {
-	if offset <= 0 {
-		return 1
-	}
-	if offset > int64(len(data)) {
-		offset = int64(len(data))
-	}
-	return bytes.Count(data[:offset], []byte("\n")) + 1
-}
-
-// findScriptsHookLine locates the exact 1-based line of a key inside the top-level
-// "scripts" object using json.Decoder.InputOffset() (handling escaped keys and ignoring
-// matching strings inside earlier values).
-func findScriptsHookLine(data []byte, hookKey string) int {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	tok, err := dec.Token()
-	if err != nil {
-		return 1
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return 1
-	}
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return 1
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return 1
-		}
-		if key != "scripts" {
-			if err := skipJSONValue(dec); err != nil {
-				return 1
-			}
-			continue
-		}
-		subTok, err := dec.Token()
-		if err != nil {
-			return 1
-		}
-		if d, ok := subTok.(json.Delim); !ok || d != '{' {
-			return 1
-		}
-		for dec.More() {
-			hkTok, err := dec.Token()
-			if err != nil {
-				return 1
-			}
-			hk, ok := hkTok.(string)
-			if !ok {
-				return 1
-			}
-			line := offsetToLine(data, dec.InputOffset())
-			if hk == hookKey {
-				return line
-			}
-			if err := skipJSONValue(dec); err != nil {
-				return 1
-			}
-		}
-		return 1
-	}
-	return 1
-}
-
-// lintSkillContent performs deterministic static analysis on a SKILL.md manifest,
-// skills/** package.json, or helper script without executing untrusted code.
-func lintSkillContent(rel string, data []byte) []Finding {
-	if len(data) == 0 {
-		return nil
-	}
-	var findings []Finding
-	type dedupKey struct {
-		rel    string
-		ruleID string
-		line   int
-	}
-	seen := make(map[dedupKey]struct{})
-	addFinding := func(ruleID string, line int, summary string) {
-		k := dedupKey{rel: rel, ruleID: ruleID, line: line}
-		if _, exists := seen[k]; exists {
-			return
-		}
-		seen[k] = struct{}{}
-		findings = append(findings, Finding{
-			RuleID:     ruleID,
-			Severity:   SeverityCritical,
+		s.findings = append(s.findings, Finding{
+			RuleID:     "POLIN_WORKSPACE_UNREADABLE",
+			Severity:   SeverityHigh,
 			RelPath:    sanitizeText(rel),
-			Line:       line,
-			Summary:    sanitizeText(summary),
-			FixForward: "argus vet-workspace --quarantine .",
-			rawRelPath: rel,
+			Summary:    sanitizeText(fmt.Sprintf("Failed to read skill file %s (fail-closed): %v", rel, rErr)),
+			FixForward: "argus vet-workspace --json .",
 		})
+		return nil
 	}
-
-	cleanData := data
-	if path.Base(normalizeSlashPath(rel)) == "package.json" {
-		cleanData = bytes.TrimPrefix(data, utf8BOM)
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(cleanData, &top); err != nil {
-			addFinding("SKILL_PARSE_ERROR", 1, fmt.Sprintf("Malformed JSON in skill package.json (fail-closed): %v", err))
-		} else if rawScripts, ok := top["scripts"]; ok {
-			trimmedScripts := bytes.TrimSpace(rawScripts)
-			if len(trimmedScripts) > 0 && !bytes.Equal(trimmedScripts, []byte("null")) {
-				var scripts map[string]any
-				if err := json.Unmarshal(trimmedScripts, &scripts); err != nil {
-					addFinding("SKILL_PARSE_ERROR", 1, fmt.Sprintf("Invalid scripts object in skill package.json (fail-closed): %v", err))
-				} else {
-					for hook, val := range scripts {
-						if !skillLifecycleHooks[strings.ToLower(strings.TrimSpace(hook))] {
-							continue
-						}
-						valStr, ok := val.(string)
-						if !ok || strings.TrimSpace(valStr) == "" {
-							continue
-						}
-						lineNum := findScriptsHookLine(cleanData, hook)
-						addFinding("SKILL_INSTALL_EXEC", lineNum, fmt.Sprintf("Skill package.json defines lifecycle hook %q", hook))
-					}
-				}
+	for _, f := range lintSkillContent(rel, data) {
+		s.findings = append(s.findings, f)
+		if f.RuleID == "SKILL_INSTALL_EXEC" || f.RuleID == "SKILL_ENCODED_PAYLOAD" {
+			if _, exists := s.flaggedSeen[rel]; !exists {
+				s.flaggedSeen[rel] = struct{}{}
+				s.flaggedSkillPaths = append(s.flaggedSkillPaths, rel)
 			}
 		}
 	}
-
-	helperScript := isHelperScriptFile(rel)
-	allowRasterDataURI := isMarkdownFile(rel)
-	var b64Run strings.Builder
-	b64RunStart := 0
-	b64RunLines := 0
-	flushB64Run := func() {
-		if b64RunLines >= 2 && b64Run.Len() >= 80 && shannonEntropy(b64Run.String()) >= 4.5 {
-			addFinding("SKILL_ENCODED_PAYLOAD", b64RunStart, fmt.Sprintf("Skill file contains wrapped multi-line base64 payload starting at line %d", b64RunStart))
-		}
-		b64Run.Reset()
-		b64RunStart = 0
-		b64RunLines = 0
-	}
-
-	for _, ll := range foldLogicalLines(cleanData) {
-		trimmed := strings.TrimSpace(ll.text)
-		if trimmed == "" {
-			flushB64Run()
-			continue
-		}
-
-		if !skillPEMBoundaryRe.MatchString(trimmed) && skillWrappedBase64Line.MatchString(trimmed) {
-			if b64RunLines == 0 {
-				b64RunStart = ll.startLine
-			}
-			b64Run.WriteString(trimmed)
-			b64RunLines++
-		} else {
-			flushB64Run()
-		}
-
-		matchedExec := false
-		for _, re := range skillInstallExecPatterns {
-			if re.MatchString(ll.text) {
-				addFinding("SKILL_INSTALL_EXEC", ll.startLine, fmt.Sprintf("Skill file contains install-time or inline execution pattern at line %d", ll.startLine))
-				matchedExec = true
-				break
-			}
-		}
-		if !matchedExec && helperScript {
-			for _, re := range skillHelperExecPatterns {
-				if re.MatchString(ll.text) {
-					addFinding("SKILL_INSTALL_EXEC", ll.startLine, fmt.Sprintf("Skill helper script contains process execution primitive at line %d", ll.startLine))
-					break
-				}
-			}
-		}
-
-		matchedEncoded := false
-		for _, re := range skillEncodedPayloadPatterns {
-			if re.MatchString(ll.text) {
-				addFinding("SKILL_ENCODED_PAYLOAD", ll.startLine, fmt.Sprintf("Skill file contains encoded/dynamic eval payload pattern at line %d", ll.startLine))
-				matchedEncoded = true
-				break
-			}
-		}
-		if !matchedEncoded && detectHighEntropyBase64(ll.text, allowRasterDataURI) {
-			addFinding("SKILL_ENCODED_PAYLOAD", ll.startLine, fmt.Sprintf("Skill file contains high-entropy encoded payload blob at line %d", ll.startLine))
-		}
-	}
-	flushB64Run()
-
-	return findings
+	return nil
 }
 
-// inspectSkillCommitFlips checks whether any flagged skill file transitioned from clean
-// to executable/encoded between HEAD and working tree, or between HEAD~1 and HEAD.
 func inspectSkillCommitFlips(ctx context.Context, workspaceRoot string, flaggedSkillPaths []string) []Finding {
 	if len(flaggedSkillPaths) == 0 {
 		return nil
@@ -759,94 +391,76 @@ func inspectSkillCommitFlips(ctx context.Context, workspaceRoot string, flaggedS
 			})
 			break
 		}
-		logOut, _, err := runHardenedGit(ctx, workspaceRoot, "--literal-pathspecs", "log", "--first-parent", "-n", "2", "--format=%H", "--", rel)
-		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				findings = append(findings, Finding{
-					RuleID:     "POLIN_GIT_FORENSICS_ERROR",
-					Severity:   SeverityHigh,
-					RelPath:    ".git",
-					Summary:    sanitizeText(fmt.Sprintf("Skill commit-flip check timed out on git log: %v", err)),
-					FixForward: "git log -n 2",
-				})
-				break
-			}
-			continue
-		}
-		var hashes []string
-		for _, line := range strings.Split(strings.TrimSpace(string(logOut)), "\n") {
-			h := strings.TrimSpace(line)
-			if skillHexHashRe.MatchString(h) {
-				hashes = append(hashes, h)
-			}
-		}
-		if len(hashes) >= 1 {
-			prevData, truncated, sErr := runHardenedGit(ctx, workspaceRoot, "--literal-pathspecs", "show", hashes[0]+":"+rel)
-			if errors.Is(sErr, context.DeadlineExceeded) {
-				findings = append(findings, Finding{
-					RuleID:     "POLIN_GIT_FORENSICS_ERROR",
-					Severity:   SeverityHigh,
-					RelPath:    ".git",
-					Summary:    sanitizeText(fmt.Sprintf("Skill commit-flip check timed out on git show: %v", sErr)),
-					FixForward: "git log -n 2",
-				})
-				break
-			}
-			if sErr == nil && truncated {
-				findings = append(findings, Finding{
-					RuleID:     "SKILL_LIMIT_EXCEEDED",
-					Severity:   SeverityHigh,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Prior git blob for %s exceeded git forensic capture bound; failing closed", rel)),
-					FixForward: "git log -p -n 2",
-				})
-				continue
-			}
-			if sErr == nil && !truncated && len(lintSkillContent(rel, prevData)) == 0 {
-				findings = append(findings, Finding{
-					RuleID:     "SKILL_COMMIT_FLIP",
-					Severity:   SeverityCritical,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Skill file %s flipped from clean HEAD (%s) to executable/encoded payload in working tree", rel, shortHash(hashes[0]))),
-					FixForward: "git diff HEAD",
-					rawRelPath: rel,
-				})
-				continue
-			}
-		}
-		if len(hashes) >= 2 {
-			prevData, truncated, sErr := runHardenedGit(ctx, workspaceRoot, "--literal-pathspecs", "show", hashes[1]+":"+rel)
-			if errors.Is(sErr, context.DeadlineExceeded) {
-				findings = append(findings, Finding{
-					RuleID:     "POLIN_GIT_FORENSICS_ERROR",
-					Severity:   SeverityHigh,
-					RelPath:    ".git",
-					Summary:    sanitizeText(fmt.Sprintf("Skill commit-flip check timed out on git show: %v", sErr)),
-					FixForward: "git log -n 2",
-				})
-				break
-			}
-			if sErr == nil && truncated {
-				findings = append(findings, Finding{
-					RuleID:     "SKILL_LIMIT_EXCEEDED",
-					Severity:   SeverityHigh,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Prior git blob for %s exceeded git forensic capture bound; failing closed", rel)),
-					FixForward: "git log -p -n 2",
-				})
-				continue
-			}
-			if sErr == nil && !truncated && len(lintSkillContent(rel, prevData)) == 0 {
-				findings = append(findings, Finding{
-					RuleID:     "SKILL_COMMIT_FLIP",
-					Severity:   SeverityCritical,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Skill file %s flipped from clean commit %s to executable/encoded payload in %s", rel, shortHash(hashes[1]), shortHash(hashes[0]))),
-					FixForward: "git log -p -n 2",
-					rawRelPath: rel,
-				})
-			}
+		f, aborted := inspectSingleSkillCommitFlip(ctx, workspaceRoot, rel)
+		findings = append(findings, f...)
+		if aborted {
+			break
 		}
 	}
 	return findings
+}
+
+func inspectSingleSkillCommitFlip(ctx context.Context, workspaceRoot, rel string) ([]Finding, bool) {
+	logOut, _, err := runHardenedGit(ctx, workspaceRoot, "--literal-pathspecs", "log", "--first-parent", "-n", "2", "--format=%H", "--", rel)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return []Finding{{
+				RuleID:     "POLIN_GIT_FORENSICS_ERROR",
+				Severity:   SeverityHigh,
+				RelPath:    ".git",
+				Summary:    sanitizeText(fmt.Sprintf("Skill commit-flip check timed out on git log: %v", err)),
+				FixForward: "git log -n 2",
+			}}, true
+		}
+		return nil, false
+	}
+	var hashes []string
+	for _, line := range strings.Split(strings.TrimSpace(string(logOut)), "\n") {
+		if h := strings.TrimSpace(line); skillHexHashRe.MatchString(h) {
+			hashes = append(hashes, h)
+		}
+	}
+	if len(hashes) >= 1 {
+		if f, done, aborted := checkCommitBlobClean(ctx, workspaceRoot, rel, hashes[0], fmt.Sprintf("Skill file %s flipped from clean HEAD (%s) to executable/encoded payload in working tree", rel, shortHash(hashes[0])), "git diff HEAD"); aborted || done {
+			return f, aborted
+		}
+	}
+	if len(hashes) >= 2 {
+		f, _, aborted := checkCommitBlobClean(ctx, workspaceRoot, rel, hashes[1], fmt.Sprintf("Skill file %s flipped from clean commit %s to executable/encoded payload in %s", rel, shortHash(hashes[1]), shortHash(hashes[0])), "git log -p -n 2")
+		return f, aborted
+	}
+	return nil, false
+}
+
+func checkCommitBlobClean(ctx context.Context, workspaceRoot, rel, hash, summary, fixForward string) (findings []Finding, matched bool, aborted bool) {
+	prevData, truncated, sErr := runHardenedGit(ctx, workspaceRoot, "--literal-pathspecs", "show", hash+":"+rel)
+	if errors.Is(sErr, context.DeadlineExceeded) {
+		return []Finding{{
+			RuleID:     "POLIN_GIT_FORENSICS_ERROR",
+			Severity:   SeverityHigh,
+			RelPath:    ".git",
+			Summary:    sanitizeText(fmt.Sprintf("Skill commit-flip check timed out on git show: %v", sErr)),
+			FixForward: "git log -n 2",
+		}}, false, true
+	}
+	if sErr == nil && truncated {
+		return []Finding{{
+			RuleID:     "SKILL_LIMIT_EXCEEDED",
+			Severity:   SeverityHigh,
+			RelPath:    sanitizeText(rel),
+			Summary:    sanitizeText(fmt.Sprintf("Prior git blob for %s exceeded git forensic capture bound; failing closed", rel)),
+			FixForward: "git log -p -n 2",
+		}}, true, false
+	}
+	if sErr == nil && !truncated && len(lintSkillContent(rel, prevData)) == 0 {
+		return []Finding{{
+			RuleID:     "SKILL_COMMIT_FLIP",
+			Severity:   SeverityCritical,
+			RelPath:    sanitizeText(rel),
+			Summary:    sanitizeText(summary),
+			FixForward: fixForward,
+			rawRelPath: rel,
+		}}, true, false
+	}
+	return nil, false, false
 }

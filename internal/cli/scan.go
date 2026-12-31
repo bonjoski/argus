@@ -96,7 +96,27 @@ func runScan(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Initialize Cache Store
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
+	summary := vetScanLockfileDeps(ctx, eco, deps, epvpPol, epvpActive, effStrict)
+
+	if err := renderScanCommandOutput(filePath, summary); err != nil {
+		return err
+	}
+	if summary.BlockedCount > 0 {
+		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
+	}
+	if effStrict && summary.WarningCount > 0 {
+		return &cliExitError{code: 2}
+	}
+	return nil
+}
+
+func vetScanLockfileDeps(ctx context.Context, eco model.Ecosystem, deps []lockfile.LockedDependency, epvpPol epvp.Policy, epvpActive, effStrict bool) scanSummary {
 	var cacheStore cache.Store
 	if dbPath, err := cache.DefaultCachePath(); err == nil {
 		if store, sErr := cache.NewSQLiteStore(dbPath); sErr == nil {
@@ -108,21 +128,13 @@ func runScan(cmd *cobra.Command, args []string) error {
 	}
 
 	adapters := registry.DefaultAdapters()
-
 	vcsVerifier := vcs.NewHTTPVerifier(nil)
 	evaluator := heuristics.DefaultEngine()
 	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	// Concurrently vet dependencies with bounded worker pool
 	const workerCount = 5
 	jobs := make(chan lockfile.LockedDependency, len(deps))
 	results := make(chan *model.RiskReport, len(deps))
-
 	var wg sync.WaitGroup
 	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
@@ -136,40 +148,23 @@ func runScan(cmd *cobra.Command, args []string) error {
 				if epvpActive {
 					if pErr := enforceEPVPTarget(epvpPol, targetEco, "", nil, nil); pErr != nil {
 						results <- &model.RiskReport{
-							Package:         dep.Name,
-							Ecosystem:       targetEco,
-							ResolvedVersion: dep.Version,
-							TotalScore:      100,
-							RiskLevel:       model.RiskLevelCritical,
-							Blocked:         true,
-							Safe:            false,
-							Verdict:         model.VerdictBlock,
-							Action:          "block",
-							Penalties: []model.HeuristicFinding{
-								{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
-							},
+							Package: dep.Name, Ecosystem: targetEco, ResolvedVersion: dep.Version,
+							TotalScore: 100, RiskLevel: model.RiskLevelCritical, Blocked: true, Safe: false,
+							Verdict: model.VerdictBlock, Action: "block",
+							Penalties: []model.HeuristicFinding{{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true}},
 						}
 						continue
 					}
 				}
 				report, err := vettingService.Vet(ctx, targetEco, dep.Name, dep.Version)
 				if err != nil {
-					// Record synthetic error report
 					report = &model.RiskReport{
-						Package:         dep.Name,
-						Ecosystem:       targetEco,
-						ResolvedVersion: dep.Version,
-						TotalScore:      60,
-						RiskLevel:       model.RiskLevelHigh,
-						Penalties: []model.HeuristicFinding{
-							{
-								RuleID:      "HR-05A",
-								Name:        "Unresolved Dependency",
-								Points:      60,
-								Description: fmt.Sprintf("Failed to resolve from upstream registry: %v", err),
-								Triggered:   true,
-							},
-						},
+						Package: dep.Name, Ecosystem: targetEco, ResolvedVersion: dep.Version,
+						TotalScore: 60, RiskLevel: model.RiskLevelHigh,
+						Penalties: []model.HeuristicFinding{{
+							RuleID: "HR-05A", Name: "Unresolved Dependency", Points: 60,
+							Description: fmt.Sprintf("Failed to resolve from upstream registry: %v", err), Triggered: true,
+						}},
 					}
 				} else if epvpActive {
 					if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil || breached {
@@ -180,9 +175,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 						if pErr != nil {
 							report.TotalScore = 100
 							report.RiskLevel = model.RiskLevelCritical
-							report.Penalties = append(report.Penalties, model.HeuristicFinding{
-								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
-							})
+							report.Penalties = append(report.Penalties, model.HeuristicFinding{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true})
 						}
 					}
 				}
@@ -190,19 +183,19 @@ func runScan(cmd *cobra.Command, args []string) error {
 			}
 		}()
 	}
-
 	for _, dep := range deps {
 		jobs <- dep
 	}
 	close(jobs)
-
 	wg.Wait()
 	close(results)
 
+	return summarizeScanReports(results, effStrict)
+}
+
+func summarizeScanReports(results <-chan *model.RiskReport, effStrict bool) scanSummary {
 	var allReports []*model.RiskReport
 	var cleanCount, warningCount, blockedCount int
-
-	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
 	for report := range results {
 		allReports = append(allReports, report)
 		blocked, clean := classifyBatchReportWithStrict(report, threshold, effStrict)
@@ -215,43 +208,31 @@ func runScan(cmd *cobra.Command, args []string) error {
 			warningCount++
 		}
 	}
-
-	summary := scanSummary{
-		TotalScanned: len(allReports),
-		CleanCount:   cleanCount,
-		WarningCount: warningCount,
-		BlockedCount: blockedCount,
-		Reports:      allReports,
+	return scanSummary{
+		TotalScanned: len(allReports), CleanCount: cleanCount,
+		WarningCount: warningCount, BlockedCount: blockedCount, Reports: allReports,
 	}
+}
 
-	// Output Formatting
+func renderScanCommandOutput(label string, summary scanSummary) error {
 	if jsonOutput {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(summary); err != nil {
 			return fmt.Errorf("failed to encode JSON output: %w", err)
 		}
-	} else if sarifOutput {
+		return nil
+	}
+	if sarifOutput {
 		sarifRep := output.SARIFReporter{Version: Version}
-		// Wrap first or combine all flagged reports into SARIF
-		for _, rep := range allReports {
+		for _, rep := range summary.Reports {
 			if rep.TotalScore >= 30 {
 				_ = sarifRep.Render(os.Stdout, rep)
 			}
 		}
-	} else {
-		renderScanSummary(os.Stdout, filePath, summary)
+		return nil
 	}
-
-	// Exit Code Policies
-	if blockedCount > 0 {
-		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
-	}
-
-	if effStrict && warningCount > 0 {
-		return &cliExitError{code: 2}
-	}
-
+	renderScanSummary(os.Stdout, label, summary)
 	return nil
 }
 
@@ -311,29 +292,66 @@ func runASTScan(cmd *cobra.Command, paths []string, epvpPol epvp.Policy, epvpAct
 			return epvpPolicyFixForward(pErr, "ARGUS_POLICY_BLOCK", 20)
 		}
 	}
+	candidateList, err := collectASTCandidates(paths)
+	if err != nil {
+		return err
+	}
+	if len(candidateList) == 0 {
+		if jsonOutput {
+			summary := scanSummary{TotalScanned: 0, Reports: []*model.RiskReport{}}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(summary)
+		}
+		fmt.Printf("Notice: No third-party dependencies found across source files in %v\n", paths)
+		return nil
+	}
+
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
+	summary := vetASTCandidates(ctx, candidateList, epvpPol, epvpActive, effStrict)
+
+	if err := renderScanCommandOutput(fmt.Sprintf("AST scan (%v)", paths), summary); err != nil {
+		return err
+	}
+	if summary.BlockedCount > 0 {
+		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
+	}
+	if effStrict && summary.WarningCount > 0 {
+		return &cliExitError{code: 2}
+	}
+	return nil
+}
+
+func collectASTCandidates(paths []string) ([]ast.ImportCandidate, error) {
 	var candidateList []ast.ImportCandidate
 	seen := make(map[string]bool)
+	addCands := func(cands []ast.ImportCandidate) {
+		for _, c := range cands {
+			key := fmt.Sprintf("%s:%s", c.Ecosystem, c.PackageName)
+			if !seen[key] {
+				seen[key] = true
+				candidateList = append(candidateList, c)
+			}
+		}
+	}
 
 	for _, p := range paths {
 		info, err := os.Stat(p)
 		if err != nil {
-			return fmt.Errorf("failed to access path %s: %w", p, err)
+			return nil, fmt.Errorf("failed to access path %s: %w", p, err)
 		}
 		if !info.IsDir() {
 			cands, err := ast.ExtractImportsFromFile(p)
 			if err != nil {
-				return fmt.Errorf("failed to extract imports from %s: %w", p, err)
+				return nil, fmt.Errorf("failed to extract imports from %s: %w", p, err)
 			}
-			for _, c := range cands {
-				key := fmt.Sprintf("%s:%s", c.Ecosystem, c.PackageName)
-				if !seen[key] {
-					seen[key] = true
-					candidateList = append(candidateList, c)
-				}
-			}
+			addCands(cands)
 			continue
 		}
-
 		err = filepath.Walk(p, func(path string, f os.FileInfo, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -348,35 +366,19 @@ func runASTScan(cmd *cobra.Command, paths []string, epvpPol epvp.Policy, epvpAct
 			if _, ok := ast.DetectEcosystem(path); !ok {
 				return nil
 			}
-			cands, err := ast.ExtractImportsFromFile(path)
-			if err != nil {
-				return nil
-			}
-			for _, c := range cands {
-				key := fmt.Sprintf("%s:%s", c.Ecosystem, c.PackageName)
-				if !seen[key] {
-					seen[key] = true
-					candidateList = append(candidateList, c)
-				}
+			if cands, cErr := ast.ExtractImportsFromFile(path); cErr == nil {
+				addCands(cands)
 			}
 			return nil
 		})
 		if err != nil {
-			return fmt.Errorf("failed to walk directory %s: %w", p, err)
+			return nil, fmt.Errorf("failed to walk directory %s: %w", p, err)
 		}
 	}
+	return candidateList, nil
+}
 
-	if len(candidateList) == 0 {
-		if jsonOutput {
-			summary := scanSummary{TotalScanned: 0, Reports: []*model.RiskReport{}}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			return enc.Encode(summary)
-		}
-		fmt.Printf("Notice: No third-party dependencies found across source files in %v\n", paths)
-		return nil
-	}
-
+func vetASTCandidates(ctx context.Context, candidateList []ast.ImportCandidate, epvpPol epvp.Policy, epvpActive, effStrict bool) scanSummary {
 	var cacheStore cache.Store
 	if dbPath, err := cache.DefaultCachePath(); err == nil {
 		if store, sErr := cache.NewSQLiteStore(dbPath); sErr == nil {
@@ -392,151 +394,76 @@ func runASTScan(cmd *cobra.Command, paths []string, epvpPol epvp.Policy, epvpAct
 	evaluator := heuristics.DefaultEngine()
 	vettingService := service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour).WithBypassCacheRead(noCache)
 
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	const workerCount = 5
 	jobs := make(chan ast.ImportCandidate, len(candidateList))
 	results := make(chan *model.RiskReport, len(candidateList))
-
 	var wg sync.WaitGroup
 	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for cand := range jobs {
-				if epvpActive {
-					if pErr := enforceEPVPTarget(epvpPol, cand.Ecosystem, "", nil, nil); pErr != nil {
-						results <- &model.RiskReport{
-							Package:         cand.PackageName,
-							Ecosystem:       cand.Ecosystem,
-							ResolvedVersion: "policy-blocked",
-							TotalScore:      100,
-							RiskLevel:       model.RiskLevelCritical,
-							Blocked:         true,
-							Safe:            false,
-							Verdict:         model.VerdictBlock,
-							Action:          "block",
-							Penalties: []model.HeuristicFinding{
-								{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true},
-							},
-						}
-						continue
-					}
-				}
-				var report *model.RiskReport
-				var err error
-
-				if !noCache {
-					if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
-						pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
-						if pingClient.Ping(ctx) == nil {
-							dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
-							report, err = dc.Vet(ctx, cand.Ecosystem, cand.PackageName, "", false)
-						}
-					}
-				}
-
-				if report == nil {
-					report, err = vettingService.Vet(ctx, cand.Ecosystem, cand.PackageName, "")
-				}
-
-				if err != nil {
-					report = &model.RiskReport{
-						Package:         cand.PackageName,
-						Ecosystem:       cand.Ecosystem,
-						ResolvedVersion: "unknown",
-						TotalScore:      85,
-						RiskLevel:       model.RiskLevelCritical,
-						Penalties: []model.HeuristicFinding{
-							{
-								RuleID:      "HR-05A",
-								Name:        "Phantom / Unresolved Dependency",
-								Points:      85,
-								Description: fmt.Sprintf("Failed to resolve from upstream registry: %v", err),
-								Triggered:   true,
-							},
-						},
-					}
-				} else if epvpActive {
-					if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil || breached {
-						report.Blocked = true
-						report.Safe = false
-						report.Verdict = model.VerdictBlock
-						report.Action = "block"
-						if pErr != nil {
-							report.TotalScore = 100
-							report.RiskLevel = model.RiskLevelCritical
-							report.Penalties = append(report.Penalties, model.HeuristicFinding{
-								RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true,
-							})
-						}
-					}
-				}
-				results <- report
+				results <- vetSingleASTCandidate(ctx, cand, vettingService, epvpPol, epvpActive)
 			}
 		}()
 	}
-
 	for _, cand := range candidateList {
 		jobs <- cand
 	}
 	close(jobs)
-
 	wg.Wait()
 	close(results)
 
-	var allReports []*model.RiskReport
-	var cleanCount, warningCount, blockedCount int
+	return summarizeScanReports(results, effStrict)
+}
 
-	effStrict := strictMode || (epvpActive && epvpPol.StrictSlopsquatting)
-	for report := range results {
-		allReports = append(allReports, report)
-		blocked, clean := classifyBatchReportWithStrict(report, threshold, effStrict)
-		switch {
-		case blocked:
-			blockedCount++
-		case clean:
-			cleanCount++
-		default:
-			warningCount++
-		}
-	}
-
-	summary := scanSummary{
-		TotalScanned: len(allReports),
-		CleanCount:   cleanCount,
-		WarningCount: warningCount,
-		BlockedCount: blockedCount,
-		Reports:      allReports,
-	}
-
-	if jsonOutput {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(summary); err != nil {
-			return fmt.Errorf("failed to encode JSON output: %w", err)
-		}
-	} else if sarifOutput {
-		sarifRep := output.SARIFReporter{Version: Version}
-		for _, rep := range allReports {
-			if rep.TotalScore >= 30 {
-				_ = sarifRep.Render(os.Stdout, rep)
+func vetSingleASTCandidate(ctx context.Context, cand ast.ImportCandidate, vettingService *service.VettingService, epvpPol epvp.Policy, epvpActive bool) *model.RiskReport {
+	if epvpActive {
+		if pErr := enforceEPVPTarget(epvpPol, cand.Ecosystem, "", nil, nil); pErr != nil {
+			return &model.RiskReport{
+				Package: cand.PackageName, Ecosystem: cand.Ecosystem, ResolvedVersion: "policy-blocked",
+				TotalScore: 100, RiskLevel: model.RiskLevelCritical, Blocked: true, Safe: false,
+				Verdict: model.VerdictBlock, Action: "block",
+				Penalties: []model.HeuristicFinding{{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true}},
 			}
 		}
-	} else {
-		renderScanSummary(os.Stdout, fmt.Sprintf("AST scan (%v)", paths), summary)
 	}
-
-	if blockedCount > 0 {
-		return &cliExitError{code: epvpBlockExitCode(epvpPol, epvpActive, 1)}
+	var report *model.RiskReport
+	var err error
+	if !noCache {
+		if defaultSock, _, _, pErr := daemon.DefaultPaths(); pErr == nil {
+			pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+			if pingClient.Ping(ctx) == nil {
+				dc := daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
+				report, err = dc.Vet(ctx, cand.Ecosystem, cand.PackageName, "", false)
+			}
+		}
 	}
-
-	if effStrict && warningCount > 0 {
-		return &cliExitError{code: 2}
+	if report == nil {
+		report, err = vettingService.Vet(ctx, cand.Ecosystem, cand.PackageName, "")
 	}
-
-	return nil
+	if err != nil {
+		return &model.RiskReport{
+			Package: cand.PackageName, Ecosystem: cand.Ecosystem, ResolvedVersion: "unknown",
+			TotalScore: 85, RiskLevel: model.RiskLevelCritical,
+			Penalties: []model.HeuristicFinding{{
+				RuleID: "HR-05A", Name: "Phantom / Unresolved Dependency", Points: 85,
+				Description: fmt.Sprintf("Failed to resolve from upstream registry: %v", err), Triggered: true,
+			}},
+		}
+	}
+	if epvpActive {
+		if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil || breached {
+			report.Blocked = true
+			report.Safe = false
+			report.Verdict = model.VerdictBlock
+			report.Action = "block"
+			if pErr != nil {
+				report.TotalScore = 100
+				report.RiskLevel = model.RiskLevelCritical
+				report.Penalties = append(report.Penalties, model.HeuristicFinding{RuleID: "EPVP-POLICY", Name: "EPVP Policy Block", Points: 100, Description: pErr.Error(), Triggered: true})
+			}
+		}
+	}
+	return report
 }

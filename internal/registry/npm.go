@@ -140,15 +140,26 @@ func (a *NPMAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 		return nil, "", fmt.Errorf("failed to resolve version %q for npm package %q: %w", version, pkgName, err)
 	}
 
-	prov := &model.PackageProvenance{
-		Name:            pkgName,
-		Ecosystem:       model.EcosystemNPM,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   len(doc.Versions),
-		IsScoped:        strings.HasPrefix(pkgName, "@"),
+	prov := buildNPMProvenance(pkgName, targetVersion, &doc, &verDoc)
+
+	downloads, dlErr := a.fetchWeeklyDownloads(ctx, pkgName)
+	if dlErr != nil {
+		if ctx.Err() != nil || errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded) {
+			return nil, "", dlErr
+		}
+		prov.WeeklyDownloadsUnavailable = true
+	} else {
+		prov.WeeklyDownloads = downloads
 	}
 
-	// Parse timestamps
+	return prov, etag, nil
+}
+
+func buildNPMProvenance(pkgName, targetVersion string, doc *npmPackageDoc, verDoc *npmVersionDoc) *model.PackageProvenance {
+	prov := &model.PackageProvenance{
+		Name: pkgName, Ecosystem: model.EcosystemNPM, ResolvedVersion: targetVersion,
+		TotalReleases: len(doc.Versions), IsScoped: strings.HasPrefix(pkgName, "@"),
+	}
 	if createdStr, ok := doc.Time["created"]; ok {
 		if t, err := time.Parse(time.RFC3339, createdStr); err == nil {
 			prov.FirstReleaseDate = t
@@ -160,31 +171,23 @@ func (a *NPMAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 		}
 	}
 
-	// Parse Version-specific details from concrete resolved version entry
 	prov.IntegrityHash = verDoc.Dist.Integrity
 	if prov.IntegrityHash == "" && verDoc.Dist.Shasum != "" {
 		prov.IntegrityHash = "sha1-" + verDoc.Dist.Shasum
 	}
 	prov.TarballURL = verDoc.Dist.Tarball
 
-	// Check for dangerous install scripts
 	for scriptName := range verDoc.Scripts {
 		if scriptName == "preinstall" || scriptName == "install" || scriptName == "postinstall" {
 			prov.HasInstallScripts = true
 			break
 		}
 	}
-
-	// Check for npm --provenance (Sigstore / GitHub Actions OIDC)
-	// Dist.Signatures are standard npm registry signatures attached to all packages.
-	// Only dist.attestations indicates authentic Sigstore / GitHub Actions OIDC provenance.
 	if verDoc.Dist.Attestations != nil && (verDoc.Dist.Attestations.Provenance != nil || verDoc.Dist.Attestations.URL != "") {
 		prov.HasSigstoreProvenance = true
 		prov.AttestationURL = verDoc.Dist.Attestations.URL
 	}
 
-	// Parse Repository URL and optional monorepo directory (prefer version-level over packument-level).
-	// Never pair a version-level directory with a different packument-level URL.
 	verURL, verDir := parseRepoInfo(verDoc.Repository)
 	docURL, docDir := parseRepoInfo(doc.Repository)
 	if verURL != "" {
@@ -199,31 +202,15 @@ func (a *NPMAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 		prov.RepositoryDirectory = docDir
 	}
 
-	// Detect npm security placeholder / tombstone packages (e.g. 0.0.1-security)
-	verDesc := verDoc.Description
 	if targetVersion == "0.0.1-security" || strings.HasSuffix(targetVersion, "-security") ||
-		doc.Description == "security holding package" || verDesc == "security holding package" ||
+		doc.Description == "security holding package" || verDoc.Description == "security holding package" ||
 		strings.Contains(prov.RepositoryURL, "github.com/npm/security-holder") {
 		prov.IsSecurityTombstone = true
 	}
-
-	// Parse Author info
 	if len(doc.Maintainers) > 0 {
 		prov.AuthorName = doc.Maintainers[0].Name
 	}
-
-	// Query weekly downloads in parallel or directly
-	downloads, dlErr := a.fetchWeeklyDownloads(ctx, pkgName)
-	if dlErr != nil {
-		if ctx.Err() != nil || errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded) {
-			return nil, "", dlErr
-		}
-		prov.WeeklyDownloadsUnavailable = true
-	} else {
-		prov.WeeklyDownloads = downloads
-	}
-
-	return prov, etag, nil
+	return prov
 }
 
 func (a *NPMAdapter) fetchWeeklyDownloads(ctx context.Context, pkgName string) (int64, error) {

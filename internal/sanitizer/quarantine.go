@@ -108,19 +108,52 @@ func (s *QuarantineStore) Quarantine(
 	}
 
 	now := time.Now().UTC()
-	timestampStr := now.Format("20060102_150405.000")
 	safePkg := SanitizePackageName(pkg)
-	fileBase := fmt.Sprintf("%s_%s_%s", safePkg, version, timestampStr)
+	fileBase := fmt.Sprintf("%s_%s_%s", safePkg, version, now.Format("20060102_150405.000"))
 
 	tarballPath := filepath.Join(ecoDir, fileBase+".tar.gz")
 	metaPath := filepath.Join(ecoDir, fileBase+".meta.json")
+	record := buildQuarantineRecord(eco, pkg, version, fileBase, tarballPath, metaPath, tarballBytes, report, sourceURL, now)
 
+	// Write raw tarball
+	if err := os.WriteFile(tarballPath, tarballBytes, 0600); err != nil {
+		return nil, fmt.Errorf("failed to write quarantined tarball to %s: %w", tarballPath, err)
+	}
+
+	// Write .meta.json companion
+	metaBytes, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		if rmErr := os.Remove(tarballPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			return nil, fmt.Errorf("failed to marshal quarantine metadata (%w) and cleanup failed: %w", err, rmErr)
+		}
+		return nil, fmt.Errorf("failed to marshal quarantine metadata: %w", err)
+	}
+	metaBytes = append(metaBytes, '\n')
+
+	if err := os.WriteFile(metaPath, metaBytes, 0600); err != nil {
+		if rmErr := os.Remove(tarballPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			return nil, fmt.Errorf("failed to write quarantine metadata to %s (%w) and cleanup failed: %w", metaPath, err, rmErr)
+		}
+		return nil, fmt.Errorf("failed to write quarantine metadata to %s: %w", metaPath, err)
+	}
+
+	return record, nil
+}
+
+func buildQuarantineRecord(
+	eco model.Ecosystem,
+	pkg, version, fileBase, tarballPath, metaPath string,
+	tarballBytes []byte,
+	report *model.RiskReport,
+	sourceURL string,
+	now time.Time,
+) *QuarantineRecord {
 	hasher := sha512.New()
 	hasher.Write(tarballBytes)
 	sha512Hex := hex.EncodeToString(hasher.Sum(nil))
 
 	var riskScore int
-	var riskLevel model.RiskLevel = model.RiskLevelCritical
+	riskLevel := model.RiskLevelCritical
 	var triggeredRules []string
 	var astFindings []string
 
@@ -140,10 +173,8 @@ func (s *QuarantineStore) Quarantine(
 		}
 	}
 
-	id := fmt.Sprintf("%s/%s", eco, fileBase)
-
-	record := &QuarantineRecord{
-		ID:             id,
+	return &QuarantineRecord{
+		ID:             fmt.Sprintf("%s/%s", eco, fileBase),
 		Package:        pkg,
 		Version:        version,
 		Ecosystem:      eco,
@@ -158,30 +189,6 @@ func (s *QuarantineStore) Quarantine(
 		TarballSize:    int64(len(tarballBytes)),
 		SHA512:         sha512Hex,
 	}
-
-	// Write raw tarball
-	if err := os.WriteFile(tarballPath, tarballBytes, 0600); err != nil {
-		return nil, fmt.Errorf("failed to write quarantined tarball to %s: %w", tarballPath, err)
-	}
-
-	// Write .meta.json companion
-	metaBytes, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		if rmErr := os.Remove(tarballPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			return nil, fmt.Errorf("failed to marshal quarantine metadata (%w) and cleanup failed: %v", err, rmErr)
-		}
-		return nil, fmt.Errorf("failed to marshal quarantine metadata: %w", err)
-	}
-	metaBytes = append(metaBytes, '\n')
-
-	if err := os.WriteFile(metaPath, metaBytes, 0644); err != nil {
-		if rmErr := os.Remove(tarballPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			return nil, fmt.Errorf("failed to write quarantine metadata to %s (%w) and cleanup failed: %v", metaPath, err, rmErr)
-		}
-		return nil, fmt.Errorf("failed to write quarantine metadata to %s: %w", metaPath, err)
-	}
-
-	return record, nil
 }
 
 // List returns all quarantined records found in the quarantine store, sorted newest first.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -205,103 +206,8 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 	}
 
 	if isInstall && len(targets) > 0 {
-		ctx := context.Background()
-
-		// Fast path: Check if resident daemon is active on IPC socket
-		var daemonClient *daemon.Client
-		if defaultSock, _, _, err := daemon.DefaultPaths(); err == nil {
-			pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
-			if pingClient.Ping(ctx) == nil {
-				daemonClient = daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
-			}
-		}
-
-		var vettingService *service.VettingService
-		if daemonClient == nil {
-			// Fallback: Initialize In-Process Vetting Service
-			var cacheStore cache.Store
-			dbPath, err := cache.DefaultCachePath()
-			if err == nil {
-				cacheStore, _ = cache.NewSQLiteStore(dbPath)
-			}
-			if cacheStore != nil {
-				defer cacheStore.Close()
-			}
-
-			adapters := registry.DefaultAdapters()
-
-			vcsVerifier := vcs.NewHTTPVerifier(nil)
-			evaluator := heuristics.DefaultEngine()
-			vettingService = service.NewVettingService(cacheStore, adapters, vcsVerifier, evaluator, 24*time.Hour)
-		}
-
-		seenSpecs := make(map[string]bool, len(targets))
-		for _, spec := range targets {
-			pkgName, version, specErr := shim.ParseAndValidatePackageSpec(eco, spec)
-			if specErr != nil {
-				_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Dependency %q rejected: %v\n", spec, specErr)
-				return &cliExitError{code: 1}
-			}
-			if pkgName == "" {
-				continue
-			}
-
-			flightKey := fmt.Sprintf("%s:%s@%s", eco, pkgName, version)
-			if seenSpecs[flightKey] {
-				continue
-			}
-			seenSpecs[flightKey] = true
-
-			report, err, _ := shimVetFlight.Do(flightKey, func() (*model.RiskReport, error) {
-				if daemonClient != nil {
-					rep, dErr := daemonClient.Vet(ctx, eco, pkgName, version, false)
-					if dErr == nil && rep != nil {
-						return rep, nil
-					}
-					if vettingService == nil {
-						if dErr != nil {
-							return nil, dErr
-						}
-						return nil, fmt.Errorf("daemon returned empty risk report for %s", pkgName)
-					}
-				}
-				return vettingService.Vet(ctx, eco, pkgName, version)
-			})
-
-			if err != nil {
-				// Registry not found or resolution error
-				_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Dependency %q failed resolution: %v\n", spec, err)
-				return &cliExitError{code: 1}
-			}
-
-			epvpBreached := false
-			if epvpActive {
-				if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil {
-					_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
-					return &cliExitError{code: 20}
-				} else if breached {
-					epvpBreached = true
-				}
-			}
-
-			strictShim := epvpActive && epvpPol.StrictSlopsquatting
-			strictBlock := strictShim && (report.TotalScore >= 30 || report.RiskLevel == model.RiskLevelMedium || report.RiskLevel == model.RiskLevelHigh || reportHasVeto(report))
-			if epvpBreached || strictBlock || report.Blocked || report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical {
-				_, _ = fmt.Fprintln(errOut)
-				_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Blocked installation of untrusted dependency!\n")
-				_, _ = fmt.Fprintf(errOut, "   Package:    %s:%s@%s\n", report.Ecosystem, report.Package, report.ResolvedVersion)
-				_, _ = fmt.Fprintf(errOut, "   Risk Score: %d/100 (%s)\n", report.TotalScore, report.RiskLevel)
-				for _, p := range report.Penalties {
-					if p.Triggered {
-						_, _ = fmt.Fprintf(errOut, "     • [+%2d pts] %s (%s)\n", p.Points, p.Name, p.RuleID)
-					}
-				}
-				_, _ = fmt.Fprintf(errOut, "   Action:     Execution halted before package manager was invoked.\n\n")
-				if epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
-					return &cliExitError{code: 20}
-				}
-				return &cliExitError{code: 1}
-			}
+		if vErr := vetShimTargets(eco, targets, epvpPol, epvpActive, errOut); vErr != nil {
+			return vErr
 		}
 	}
 
@@ -310,18 +216,111 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("argus shim failed to locate real binary for %s: %w", tool, err)
 	}
+	return execRealShimBinary(realBinary, toolArgs, out, errOut)
+}
 
+func vetShimTargets(eco model.Ecosystem, targets []string, epvpPol epvp.Policy, epvpActive bool, errOut io.Writer) error {
+	ctx := context.Background()
+	var daemonClient *daemon.Client
+	if defaultSock, _, _, err := daemon.DefaultPaths(); err == nil {
+		pingClient := daemon.NewClient(defaultSock).WithTimeout(500 * time.Millisecond)
+		if pingClient.Ping(ctx) == nil {
+			daemonClient = daemon.NewClient(defaultSock).WithTimeout(15 * time.Second)
+		}
+	}
+
+	var vettingService *service.VettingService
+	if daemonClient == nil {
+		var cacheStore cache.Store
+		if dbPath, err := cache.DefaultCachePath(); err == nil {
+			cacheStore, _ = cache.NewSQLiteStore(dbPath)
+		}
+		if cacheStore != nil {
+			defer func() { _ = cacheStore.Close() }()
+		}
+		vettingService = service.NewVettingService(cacheStore, registry.DefaultAdapters(), vcs.NewHTTPVerifier(nil), heuristics.DefaultEngine(), 24*time.Hour)
+	}
+
+	seenSpecs := make(map[string]bool, len(targets))
+	for _, spec := range targets {
+		pkgName, version, specErr := shim.ParseAndValidatePackageSpec(eco, spec)
+		if specErr != nil {
+			_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Dependency %q rejected: %v\n", spec, specErr)
+			return &cliExitError{code: 1}
+		}
+		if pkgName == "" {
+			continue
+		}
+		flightKey := fmt.Sprintf("%s:%s@%s", eco, pkgName, version)
+		if seenSpecs[flightKey] {
+			continue
+		}
+		seenSpecs[flightKey] = true
+
+		report, err, _ := shimVetFlight.Do(flightKey, func() (*model.RiskReport, error) {
+			if daemonClient != nil {
+				rep, dErr := daemonClient.Vet(ctx, eco, pkgName, version, false)
+				if dErr == nil && rep != nil {
+					return rep, nil
+				}
+				if vettingService == nil {
+					if dErr != nil {
+						return nil, dErr
+					}
+					return nil, fmt.Errorf("daemon returned empty risk report for %s", pkgName)
+				}
+			}
+			return vettingService.Vet(ctx, eco, pkgName, version)
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Dependency %q failed resolution: %v\n", spec, err)
+			return &cliExitError{code: 1}
+		}
+
+		epvpBreached := false
+		if epvpActive {
+			if pErr, breached := applyEPVPToReport(epvpPol, report); pErr != nil {
+				_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Blocked by BONJOSKI_POLICY_ARGUS: %s\n", ux.SanitizeSingleLine(pErr.Error()))
+				return &cliExitError{code: 20}
+			} else if breached {
+				epvpBreached = true
+			}
+		}
+
+		strictShim := epvpActive && epvpPol.StrictSlopsquatting
+		strictBlock := strictShim && (report.TotalScore >= 30 || report.RiskLevel == model.RiskLevelMedium || report.RiskLevel == model.RiskLevelHigh || reportHasVeto(report))
+		if epvpBreached || strictBlock || report.Blocked || report.TotalScore >= threshold || report.RiskLevel == model.RiskLevelCritical {
+			printShimBlockMessage(errOut, report)
+			if epvpActive && (epvpPol.ActionOnBreach == "SIGKILL" || epvpPol.ActionOnBreach == "BLOCK") {
+				return &cliExitError{code: 20}
+			}
+			return &cliExitError{code: 1}
+		}
+	}
+	return nil
+}
+
+func printShimBlockMessage(errOut io.Writer, report *model.RiskReport) {
+	_, _ = fmt.Fprintln(errOut)
+	_, _ = fmt.Fprintf(errOut, "⛔ ARGUS INTERCEPT: Blocked installation of untrusted dependency!\n")
+	_, _ = fmt.Fprintf(errOut, "   Package:    %s:%s@%s\n", report.Ecosystem, report.Package, report.ResolvedVersion)
+	_, _ = fmt.Fprintf(errOut, "   Risk Score: %d/100 (%s)\n", report.TotalScore, report.RiskLevel)
+	for _, p := range report.Penalties {
+		if p.Triggered {
+			_, _ = fmt.Fprintf(errOut, "     • [+%2d pts] %s (%s)\n", p.Points, p.Name, p.RuleID)
+		}
+	}
+	_, _ = fmt.Fprintf(errOut, "   Action:     Execution halted before package manager was invoked.\n\n")
+}
+
+func execRealShimBinary(realBinary string, toolArgs []string, out, errOut io.Writer) error {
 	execCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
 	if shimSandbox || os.Getenv("ARGUS_SANDBOX") == "1" || os.Getenv("ARGUS_SANDBOX") == "true" {
 		cwd, _ := os.Getwd()
-		profile := &sandbox.Profile{
-			AllowNetwork: true,
-			Workspace:    cwd,
-		}
-		engine := sandbox.NewEngine()
-		res, err := engine.Run(execCtx, profile, realBinary, toolArgs...)
+		profile := &sandbox.Profile{AllowNetwork: true, Workspace: cwd}
+		res, err := sandbox.NewEngine().Run(execCtx, profile, realBinary, toolArgs...)
 		if err != nil {
 			return fmt.Errorf("sandboxed execution failed: %w", err)
 		}
@@ -364,6 +363,5 @@ func runShimExec(cmd *cobra.Command, args []string) error {
 		}
 		return &cliExitError{code: 1}
 	}
-
 	return nil
 }

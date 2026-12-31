@@ -118,9 +118,12 @@ func (a *PackagistAdapter) FetchProvenance(ctx context.Context, pkgName, version
 		return nil, "", fmt.Errorf("no versions found for package %q on packagist", pkgName)
 	}
 
+	return buildPackagistProvenance(pkgName, version, versions), etag, nil
+}
+
+func buildPackagistProvenance(pkgName, version string, versions []packagistVersionItem) *model.PackageProvenance {
 	targetVersion := version
 	var selectedVersion *packagistVersionItem
-
 	if targetVersion != "" && targetVersion != "latest" {
 		for i := range versions {
 			if strings.EqualFold(versions[i].Version, targetVersion) || strings.EqualFold(versions[i].Version, "v"+targetVersion) {
@@ -129,9 +132,7 @@ func (a *PackagistAdapter) FetchProvenance(ctx context.Context, pkgName, version
 			}
 		}
 	}
-
 	if selectedVersion == nil {
-		// First stable non-dev version or first version
 		for i := range versions {
 			if !strings.Contains(versions[i].Version, "dev") {
 				selectedVersion = &versions[i]
@@ -145,27 +146,17 @@ func (a *PackagistAdapter) FetchProvenance(ctx context.Context, pkgName, version
 	}
 
 	prov := &model.PackageProvenance{
-		Name:            pkgName,
-		Ecosystem:       model.EcosystemPackagist,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   len(versions),
-		IsScoped:        true, // All Composer packages have vendor/ namespace
+		Name: pkgName, Ecosystem: model.EcosystemPackagist, ResolvedVersion: targetVersion,
+		TotalReleases: len(versions), IsScoped: true,
+		TarballURL: selectedVersion.Dist.URL, RepositoryURL: selectedVersion.Source.URL,
 	}
-
 	if selectedVersion.Dist.Shasum != "" {
 		prov.IntegrityHash = "sha1-" + selectedVersion.Dist.Shasum
-	}
-	if selectedVersion.Dist.URL != "" {
-		prov.TarballURL = selectedVersion.Dist.URL
-	}
-	if selectedVersion.Source.URL != "" {
-		prov.RepositoryURL = selectedVersion.Source.URL
 	}
 	if len(selectedVersion.Authors) > 0 {
 		prov.AuthorName = selectedVersion.Authors[0].Name
 	}
 
-	// Calculate release dates
 	var earliestTime, latestTime time.Time
 	for _, v := range versions {
 		if v.Time != "" {
@@ -179,9 +170,7 @@ func (a *PackagistAdapter) FetchProvenance(ctx context.Context, pkgName, version
 			}
 		}
 	}
-
 	prov.FirstReleaseDate = earliestTime
 	prov.LatestReleaseDate = latestTime
-
-	return prov, etag, nil
+	return prov
 }

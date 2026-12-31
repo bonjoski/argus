@@ -16,8 +16,19 @@ func newCacheCmd() *cobra.Command {
 		Use:   "cache",
 		Short: "Manage local SQLite provenance cache",
 	}
+	cacheCmd.AddCommand(
+		newCacheStatsCmd(),
+		newCachePruneCmd(),
+		newCacheDeleteCmd(),
+		newCacheClearCmd(),
+		newCacheSeedCmd(),
+		newCacheExportCmd(),
+	)
+	return cacheCmd
+}
 
-	cacheCmd.AddCommand(&cobra.Command{
+func newCacheStatsCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "stats",
 		Short: "Display cache entry counts and disk metrics",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -35,15 +46,16 @@ func newCacheCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-
 			fmt.Printf("Cache Location:  %s\n", dbPath)
 			fmt.Printf("Total Entries:   %d\n", stats.TotalEntries)
 			fmt.Printf("Expired Entries: %d\n", stats.ExpiredEntries)
 			return nil
 		},
-	})
+	}
+}
 
-	cacheCmd.AddCommand(&cobra.Command{
+func newCachePruneCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "prune",
 		Short: "Delete all expired cache entries",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -60,12 +72,13 @@ func newCacheCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-
 			fmt.Printf("Pruned %d expired entries from %s\n", pruned, dbPath)
 			return nil
 		},
-	})
+	}
+}
 
+func newCacheDeleteCmd() *cobra.Command {
 	var deleteEco string
 	deleteCmd := &cobra.Command{
 		Use:   "delete <ecosystem> <package>[@version] | <ecosystem>:<package>[@version]",
@@ -97,7 +110,6 @@ func newCacheCmd() *cobra.Command {
 				return fmt.Errorf("failed to open cache: %w", err)
 			}
 			defer store.Close()
-
 			deleted, err := store.Delete(context.Background(), eco, pkgName, version)
 			if err != nil {
 				return err
@@ -107,9 +119,11 @@ func newCacheCmd() *cobra.Command {
 		},
 	}
 	deleteCmd.Flags().StringVarP(&deleteEco, "ecosystem", "e", "", "Package ecosystem (npm, pypi, cargo, go, rubygems, maven, packagist, nuget, pub, hex, swift)")
-	cacheCmd.AddCommand(deleteCmd)
+	return deleteCmd
+}
 
-	cacheCmd.AddCommand(&cobra.Command{
+func newCacheClearCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "clear",
 		Short: "Delete all cached provenance and report entries",
 		Args:  cobra.NoArgs,
@@ -127,7 +141,6 @@ func newCacheCmd() *cobra.Command {
 				return fmt.Errorf("failed to open cache: %w", err)
 			}
 			defer store.Close()
-
 			cleared, err := store.Clear(context.Background())
 			if err != nil {
 				return err
@@ -135,9 +148,11 @@ func newCacheCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "Cleared %d cache entries from %s\n", cleared, dbPath)
 			return nil
 		},
-	})
+	}
+}
 
-	cacheCmd.AddCommand(&cobra.Command{
+func newCacheSeedCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "seed <bundle.db>",
 		Short: "Import a pre-seeded SQLite cache bundle for air-gapped runners",
 		Args:  cobra.ExactArgs(1),
@@ -147,23 +162,21 @@ func newCacheCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-
-			// Read seed bundle
 			data, err := os.ReadFile(seedPath)
 			if err != nil {
 				return fmt.Errorf("failed to read seed bundle %s: %w", seedPath, err)
 			}
-
 			if err := os.WriteFile(dbPath, data, 0644); err != nil {
 				return fmt.Errorf("failed to seed cache at %s: %w", dbPath, err)
 			}
-
 			fmt.Printf("Successfully seeded cache at %s from %s (%d bytes)\n", dbPath, seedPath, len(data))
 			return nil
 		},
-	})
+	}
+}
 
-	cacheCmd.AddCommand(&cobra.Command{
+func newCacheExportCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "export <bundle.db>",
 		Short: "Export current SQLite cache bundle for air-gapped distribution",
 		Args:  cobra.ExactArgs(1),
@@ -173,20 +186,15 @@ func newCacheCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-
 			data, err := os.ReadFile(dbPath)
 			if err != nil {
 				return fmt.Errorf("failed to read cache database %s: %w", dbPath, err)
 			}
-
 			if err := os.WriteFile(exportPath, data, 0644); err != nil {
 				return fmt.Errorf("failed to export cache bundle to %s: %w", exportPath, err)
 			}
-
 			fmt.Printf("Successfully exported cache bundle to %s (%d bytes)\n", exportPath, len(data))
 			return nil
 		},
-	})
-
-	return cacheCmd
+	}
 }

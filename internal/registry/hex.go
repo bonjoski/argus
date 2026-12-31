@@ -120,9 +120,12 @@ func (a *HexAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 		return nil, "", fmt.Errorf("no releases found for package %q on hex.pm", pkgName)
 	}
 
+	return buildHexProvenance(pkgName, version, &doc), etag, nil
+}
+
+func buildHexProvenance(pkgName, version string, doc *hexPackageDoc) *model.PackageProvenance {
 	targetVersion := version
 	var selectedRelease *hexReleaseItemDoc
-
 	if targetVersion != "" && targetVersion != "latest" {
 		for i := range doc.Releases {
 			if strings.EqualFold(doc.Releases[i].Version, targetVersion) || strings.EqualFold(doc.Releases[i].Version, "v"+targetVersion) {
@@ -131,34 +134,24 @@ func (a *HexAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 			}
 		}
 	}
-
 	if selectedRelease == nil {
-		// Default to latest release (first in hex.pm releases array)
 		selectedRelease = &doc.Releases[0]
 		targetVersion = selectedRelease.Version
 	}
 
 	prov := &model.PackageProvenance{
-		Name:            pkgName,
-		Ecosystem:       model.EcosystemHex,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   len(doc.Releases),
-		TarballURL:      fmt.Sprintf("https://repo.hex.pm/tarballs/%s-%s.tar", pkgName, targetVersion),
+		Name: pkgName, Ecosystem: model.EcosystemHex, ResolvedVersion: targetVersion,
+		TotalReleases: len(doc.Releases),
+		TarballURL:    fmt.Sprintf("https://repo.hex.pm/tarballs/%s-%s.tar", pkgName, targetVersion),
 	}
-
-	// Downloads
 	if doc.Downloads.Week > 0 {
 		prov.WeeklyDownloads = doc.Downloads.Week
 	} else if doc.Downloads.All > 0 {
 		prov.WeeklyDownloads = doc.Downloads.All / 52
 	}
-
-	// Author
 	if len(doc.Meta.Maintainers) > 0 {
 		prov.AuthorName = doc.Meta.Maintainers[0]
 	}
-
-	// VCS URL
 	for k, v := range doc.Meta.Links {
 		kLower := strings.ToLower(k)
 		if kLower == "github" || kLower == "gitlab" || kLower == "repository" || kLower == "source" || kLower == "source code" {
@@ -169,13 +162,10 @@ func (a *HexAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 			prov.RepositoryURL = v
 		}
 	}
-
-	// Checksum
 	if selectedRelease.Checksum != "" {
 		prov.IntegrityHash = "sha256-" + selectedRelease.Checksum
 	}
 
-	// Release timeline
 	var earliestTime, latestTime time.Time
 	for _, rel := range doc.Releases {
 		if rel.CreatedAt != "" {
@@ -189,7 +179,6 @@ func (a *HexAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 			}
 		}
 	}
-
 	if earliestTime.IsZero() && doc.CreatedAt != "" {
 		if t, err := time.Parse(time.RFC3339, doc.CreatedAt); err == nil {
 			earliestTime = t
@@ -200,9 +189,7 @@ func (a *HexAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 			latestTime = t
 		}
 	}
-
 	prov.FirstReleaseDate = earliestTime
 	prov.LatestReleaseDate = latestTime
-
-	return prov, etag, nil
+	return prov
 }

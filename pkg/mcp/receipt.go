@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/mldsa"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,8 +20,6 @@ import (
 	"bonjoski/argus/internal/procident"
 	"bonjoski/argus/internal/version"
 	kitdsse "github.com/bonjoski/kit/dsse"
-	kitfsconfine "github.com/bonjoski/kit/fsconfine"
-	kitintegrity "github.com/bonjoski/kit/integrity"
 )
 
 // BLPR-v1 (Bonjoski Local Provenance Receipt v1) DSSE / in-toto Statement v1 constants.
@@ -392,12 +388,29 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 	receiptID := generatePrefixedID("rcpt_")
 	now := time.Now().UTC()
 
+	env, envBytes, err := buildAndSignBLPREnvelope(ctx, signer, params, receiptID, sessionID, now)
+	if err != nil {
+		return nil, err
+	}
+
+	finalName, err := writeAtomicBLPRReceiptFile(params.ReceiptDir, receiptID, now, envBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	return &EmittedReceipt{
+		ReceiptID: receiptID,
+		FilePath:  filepath.Join(params.ReceiptDir, finalName),
+		Envelope:  env,
+	}, nil
+}
+
+func buildAndSignBLPREnvelope(ctx context.Context, signer ReceiptSigner, params ReceiptParams, receiptID, sessionID string, now time.Time) (*DSSEEnvelope, []byte, error) {
 	subjects := params.Subjects
 	if len(subjects) == 0 {
-		zeroHash := sha512Hex([]byte("argus_vet"))
 		subjects = []Subject{{
 			Name:   "argus_vet",
-			Digest: map[string]string{"sha512": zeroHash},
+			Digest: map[string]string{"sha512": sha512Hex([]byte("argus_vet"))},
 		}}
 	}
 
@@ -405,20 +418,23 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 	for k, v := range params.Claims {
 		claimsMap[k] = v
 	}
+	if len(claimsMap) == 0 {
+		claimsMap["tool"] = "argus"
+	}
 
-	headSHA := detectWorktreeHeadSHA(params.Workspace)
 	parentSession := strings.TrimSpace(os.Getenv("FABRIAL_PARENT_SESSION_ID"))
 	if !sessionIDRe.MatchString(parentSession) {
 		parentSession = ""
 	}
-
 	ver := strings.TrimSpace(version.Version)
 	if ver == "" {
 		ver = "v0.11.1"
 	}
 
-	// Build initial statement, sign via signer, and include signature_mode in claims before final signing.
-	// Determine signing mode by probing/signing with final payload.
+	claimsBytes, err := json.Marshal(claimsMap)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal claims: %w", err)
+	}
 	stmt := Statement{
 		Type:          StatementTypeV1,
 		Subject:       subjects,
@@ -431,84 +447,66 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 				SessionID:       sessionID,
 				ParentSessionID: parentSession,
 				ActorMode:       "aidlc",
-				WorktreeHeadSHA: headSHA,
+				WorktreeHeadSHA: detectWorktreeHeadSHA(params.Workspace),
 			},
-			Producer: Producer{
-				Tool:    "argus",
-				Version: ver,
-				Stage:   StageScaffold,
-			},
+			Producer:       Producer{Tool: "argus", Version: ver, Stage: StageScaffold},
 			Verdict:        params.Verdict,
 			Proven:         params.Verdict == ReceiptVerdictAllow,
 			FixForwardCode: params.FixForwardCode,
+			Claims:         claimsBytes,
 		},
 	}
 
-	if len(claimsMap) == 0 {
-		claimsMap["tool"] = "argus"
-	}
-	claimsBytes, err := json.Marshal(claimsMap)
-	if err != nil {
-		return nil, fmt.Errorf("marshal claims: %w", err)
-	}
-	stmt.Predicate.Claims = claimsBytes
-
 	payloadBytes, err := json.Marshal(stmt)
 	if err != nil {
-		return nil, fmt.Errorf("marshal BLPR-v1 statement: %w", err)
+		return nil, nil, fmt.Errorf("marshal BLPR-v1 statement: %w", err)
 	}
-
 	pae := PAE(DSSEPayloadType, payloadBytes)
 	keyID, sigBytes, _, err := signer.SignDSSE(ctx, sessionID, pae)
 	if err != nil {
-		return nil, fmt.Errorf("sign BLPR-v1 DSSE envelope: %w", err)
+		return nil, nil, fmt.Errorf("sign BLPR-v1 DSSE envelope: %w", err)
 	}
 	if !spiffeKeyIDRe.MatchString(keyID) {
-		return nil, fmt.Errorf("invalid SPIFFE keyid %q", keyID)
+		return nil, nil, fmt.Errorf("invalid SPIFFE keyid %q", keyID)
 	}
 
 	env := &DSSEEnvelope{
 		PayloadType: DSSEPayloadType,
 		Payload:     base64.StdEncoding.EncodeToString(payloadBytes),
-		Signatures: []DSSESignature{
-			{
-				KeyID: keyID,
-				Sig:   base64.StdEncoding.EncodeToString(sigBytes),
-			},
-		},
+		Signatures:  []DSSESignature{{KeyID: keyID, Sig: base64.StdEncoding.EncodeToString(sigBytes)}},
 	}
-
 	envBytes, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
-		return nil, fmt.Errorf("marshal DSSE envelope: %w", err)
+		return nil, nil, fmt.Errorf("marshal DSSE envelope: %w", err)
 	}
-	envBytes = append(envBytes, '\n')
+	return env, append(envBytes, '\n'), nil
+}
 
-	root, err := os.OpenRoot(params.ReceiptDir)
+func writeAtomicBLPRReceiptFile(receiptDir, receiptID string, now time.Time, envBytes []byte) (string, error) {
+	root, err := os.OpenRoot(receiptDir)
 	if err != nil {
-		return nil, fmt.Errorf("open receipt root %s: %w", params.ReceiptDir, err)
+		return "", fmt.Errorf("open receipt root %s: %w", receiptDir, err)
 	}
 	defer func() { _ = root.Close() }()
 
-	// Verify the opened directory fd itself is a real directory owned by the current effective UID (defeats rename swap).
 	dirFile, err := root.Open(".")
 	if err != nil {
-		return nil, fmt.Errorf("open receipt root dir handle: %w", err)
+		return "", fmt.Errorf("open receipt root dir handle: %w", err)
 	}
 	dirFI, err := dirFile.Stat()
 	_ = dirFile.Close()
 	if err != nil {
-		return nil, fmt.Errorf("stat receipt root dir handle: %w", err)
+		return "", fmt.Errorf("stat receipt root dir handle: %w", err)
 	}
 	if !dirFI.IsDir() || !procident.IsOwnedByCurrentUser(dirFI) {
-		return nil, fmt.Errorf("unsafe receipt directory %s: invalid type or foreign owner", params.ReceiptDir)
+		return "", fmt.Errorf("unsafe receipt directory %s: invalid type or foreign owner", receiptDir)
 	}
 
 	finalName := fmt.Sprintf("%d-argus-%s.dsse.json", now.UnixMilli(), strings.TrimPrefix(receiptID, "rcpt_"))
 	tmpName := fmt.Sprintf(".tmp-%s-%d.json", receiptID, now.UnixNano())
 	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("create temp receipt file: %w", err)
+		return "", fmt.Errorf("create temp receipt file: %w", err)
 	}
 	writeErr := func() error {
 		if _, werr := f.Write(envBytes); werr != nil {
@@ -527,98 +525,14 @@ func EmitBLPRReceipt(ctx context.Context, signer ReceiptSigner, params ReceiptPa
 	}()
 	if writeErr != nil {
 		_ = root.Remove(tmpName)
-		return nil, fmt.Errorf("write temp receipt file: %w", writeErr)
+		return "", fmt.Errorf("write temp receipt file: %w", writeErr)
 	}
 	if err := root.Rename(tmpName, finalName); err != nil {
 		_ = root.Remove(tmpName)
-		return nil, fmt.Errorf("atomic rename receipt file: %w", err)
+		return "", fmt.Errorf("atomic rename receipt file: %w", err)
 	}
-
-	return &EmittedReceipt{
-		ReceiptID: receiptID,
-		FilePath:  filepath.Join(params.ReceiptDir, finalName),
-		Envelope:  env,
-	}, nil
+	return finalName, nil
 }
 
 // ensureSafeReceiptDir validates that receiptDir and its non-OS ancestor components are not symlinks
 // and are owned by the current effective UID, creating missing leaf directories with 0700 safely.
-func ensureSafeReceiptDir(receiptDir string) error {
-	clean := filepath.Clean(receiptDir)
-	if clean == "" || clean == "." || clean == string(filepath.Separator) {
-		return errors.New("refusing invalid receipt directory path")
-	}
-	if strings.ContainsRune(clean, 0) {
-		return errors.New("refusing NUL byte in receipt directory path")
-	}
-	if _, err := kitfsconfine.EnsureConfinedDir0700(clean, procident.IsOwnedByCurrentUser); err != nil {
-		return fmt.Errorf("ensure confined receipt directory %s: %w", clean, err)
-	}
-	return verifyDirNotSymlinkAndOwned(clean)
-}
-
-func verifyDirNotSymlinkAndOwned(dir string) error {
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return fmt.Errorf("lstat receipt directory %s: %w", dir, err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing symlinked receipt directory: %s", dir)
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("receipt path is not a directory: %s", dir)
-	}
-	if err := procident.VerifyFileOwnerAndNotSymlink(dir); err != nil {
-		return fmt.Errorf("unsafe receipt directory %s: %w", dir, err)
-	}
-	return nil
-}
-
-// detectWorktreeHeadSHA reads .git/HEAD inside workspace via os.OpenRoot (zero subprocess hop tax).
-// Falls back to 40 zero hex characters (valid against ^[a-f0-9]{7,64}$) outside a git worktree.
-func detectWorktreeHeadSHA(workspace string) string {
-	const fallbackSHA = "0000000000000000000000000000000000000000"
-	if strings.TrimSpace(workspace) == "" {
-		return fallbackSHA
-	}
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return fallbackSHA
-	}
-	defer root.Close()
-
-	headBytes, err := root.ReadFile(".git/HEAD")
-	if err != nil {
-		return fallbackSHA
-	}
-	headStr := strings.TrimSpace(string(headBytes))
-	if gitSHARe.MatchString(headStr) {
-		return headStr
-	}
-	if strings.HasPrefix(headStr, "ref:") {
-		refPath := strings.TrimSpace(strings.TrimPrefix(headStr, "ref:"))
-		if refPath == "" || strings.Contains(refPath, "..") || strings.HasPrefix(refPath, "/") {
-			return fallbackSHA
-		}
-		refBytes, err := root.ReadFile(filepath.Join(".git", filepath.FromSlash(refPath)))
-		if err == nil {
-			sha := strings.TrimSpace(string(refBytes))
-			if gitSHARe.MatchString(sha) {
-				return sha
-			}
-		}
-	}
-	return fallbackSHA
-}
-
-func generatePrefixedID(prefix string) string {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%s%x", prefix, time.Now().UTC().UnixNano())
-	}
-	return prefix + strings.ToUpper(hex.EncodeToString(b[:]))
-}
-
-func sha512Hex(data []byte) string {
-	return kitintegrity.HashBytes(data).SHA512
-}

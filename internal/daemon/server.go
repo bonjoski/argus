@@ -150,89 +150,17 @@ func (s *Server) RejectedConns() int64 {
 
 // Start begins listening on the Unix domain socket and serving connections.
 func (s *Server) Start(ctx context.Context) error {
-	parentDir := filepath.Dir(s.socketPath)
-	if err := os.MkdirAll(parentDir, 0700); err != nil {
-		return fmt.Errorf("failed to create socket parent directory %s: %w", parentDir, err)
-	}
-	if procident.IsManagedStateDir(parentDir) {
-		if err := procident.VerifyFileOwnerAndNotSymlink(parentDir); err != nil {
-			return fmt.Errorf("unsafe socket directory %s: %w", parentDir, err)
-		}
-		if err := os.Chmod(parentDir, 0700); err != nil {
-			return fmt.Errorf("failed to set 0700 permissions on %s: %w", parentDir, err)
-		}
-	}
-
-	// Safely inspect and clean up stale socket file if it exists (refuse symlinks or non-sockets!)
-	if fi, err := os.Lstat(s.socketPath); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to remove symlinked socket path %s", s.socketPath)
-		}
-		if fi.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("refusing to overwrite non-socket file at %s", s.socketPath)
-		}
-		if err := procident.VerifyFileOwnerAndNotSymlink(s.socketPath); err != nil {
-			return fmt.Errorf("refusing to remove foreign stale socket %s: %w", s.socketPath, err)
-		}
-		if err := os.Remove(s.socketPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to remove existing socket file: %w", err)
-		}
-	}
-
-	l, err := net.Listen("unix", s.socketPath)
+	l, err := s.prepareSocketListener()
 	if err != nil {
-		return fmt.Errorf("failed to listen on unix socket %s: %w", s.socketPath, err)
+		return err
 	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = l.Close()
+	if l == nil {
 		return nil
 	}
-	s.listener = l
-	if s.connSem == nil {
-		mc := s.maxConns
-		if mc <= 0 {
-			mc = DefaultMaxConns
-		}
-		s.connSem = semaphore.NewWeighted(int64(mc))
-	}
-	sem := s.connSem
-	readTimeout := s.frameReadTimeout
-	writeTimeout := s.frameWriteTimeout
-	maxConnLifetime := s.maxConnLifetime
-	maxReqsPerConn := s.maxRequestsPerConn
-	s.mu.Unlock()
-	if readTimeout <= 0 {
-		readTimeout = DefaultFrameReadTimeout
-	}
-	if writeTimeout <= 0 {
-		writeTimeout = DefaultFrameWriteTimeout
-	}
-	if maxConnLifetime <= 0 {
-		maxConnLifetime = DefaultMaxConnLifetime
-	}
-	if maxReqsPerConn <= 0 {
-		maxReqsPerConn = DefaultMaxRequestsPerConn
-	}
 
-	// Enforce 0600 permissions so only owner user can access the socket
-	if err := os.Chmod(s.socketPath, 0600); err != nil {
-		_ = l.Close()
-		return fmt.Errorf("failed to set socket permissions on %s: %w", s.socketPath, err)
-	}
-
-	// Write PID file
-	if s.pidPath != "" {
-		if pfi, err := os.Lstat(s.pidPath); err == nil && pfi.Mode()&os.ModeSymlink != 0 {
-			_ = l.Close()
-			return fmt.Errorf("refusing to write pid file through symlink %s", s.pidPath)
-		}
-		pidContent := fmt.Sprintf("%d\n", os.Getpid())
-		if err := os.WriteFile(s.pidPath, []byte(pidContent), 0600); err != nil {
-			_ = l.Close()
-			return fmt.Errorf("failed to write pid file %s: %w", s.pidPath, err)
-		}
+	sem, readTimeout, writeTimeout, maxConnLifetime, maxReqsPerConn := s.initConnectionParams()
+	if err := s.finalizeSocketAndPID(l); err != nil {
+		return err
 	}
 
 	go func() {
@@ -244,6 +172,103 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}()
 
+	//nolint:contextcheck // handleVetAction uses s.baseCtx() tied to server lifecycle
+	return s.acceptLoop(l, sem, readTimeout, writeTimeout, maxConnLifetime, maxReqsPerConn)
+}
+
+func (s *Server) prepareSocketListener() (net.Listener, error) {
+	parentDir := filepath.Dir(s.socketPath)
+	if err := os.MkdirAll(parentDir, 0700); err != nil {
+		return nil, fmt.Errorf("failed to create socket parent directory %s: %w", parentDir, err)
+	}
+	if procident.IsManagedStateDir(parentDir) {
+		if err := procident.VerifyFileOwnerAndNotSymlink(parentDir); err != nil {
+			return nil, fmt.Errorf("unsafe socket directory %s: %w", parentDir, err)
+		}
+		if err := os.Chmod(parentDir, 0700); err != nil {
+			return nil, fmt.Errorf("failed to set 0700 permissions on %s: %w", parentDir, err)
+		}
+	}
+
+	if fi, err := os.Lstat(s.socketPath); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to remove symlinked socket path %s", s.socketPath)
+		}
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("refusing to overwrite non-socket file at %s", s.socketPath)
+		}
+		if err := procident.VerifyFileOwnerAndNotSymlink(s.socketPath); err != nil {
+			return nil, fmt.Errorf("refusing to remove foreign stale socket %s: %w", s.socketPath, err)
+		}
+		if err := os.Remove(s.socketPath); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("failed to remove existing socket file: %w", err)
+		}
+	}
+
+	l, err := net.Listen("unix", s.socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to listen on unix socket %s: %w", s.socketPath, err)
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = l.Close()
+		return nil, nil
+	}
+	s.listener = l
+	s.mu.Unlock()
+	return l, nil
+}
+
+func (s *Server) initConnectionParams() (*semaphore.Weighted, time.Duration, time.Duration, time.Duration, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.connSem == nil {
+		mc := s.maxConns
+		if mc <= 0 {
+			mc = DefaultMaxConns
+		}
+		s.connSem = semaphore.NewWeighted(int64(mc))
+	}
+	readTimeout := s.frameReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = DefaultFrameReadTimeout
+	}
+	writeTimeout := s.frameWriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = DefaultFrameWriteTimeout
+	}
+	maxConnLifetime := s.maxConnLifetime
+	if maxConnLifetime <= 0 {
+		maxConnLifetime = DefaultMaxConnLifetime
+	}
+	maxReqsPerConn := s.maxRequestsPerConn
+	if maxReqsPerConn <= 0 {
+		maxReqsPerConn = DefaultMaxRequestsPerConn
+	}
+	return s.connSem, readTimeout, writeTimeout, maxConnLifetime, maxReqsPerConn
+}
+
+func (s *Server) finalizeSocketAndPID(l net.Listener) error {
+	if err := os.Chmod(s.socketPath, 0600); err != nil {
+		_ = l.Close()
+		return fmt.Errorf("failed to set socket permissions on %s: %w", s.socketPath, err)
+	}
+	if s.pidPath != "" {
+		if pfi, err := os.Lstat(s.pidPath); err == nil && pfi.Mode()&os.ModeSymlink != 0 {
+			_ = l.Close()
+			return fmt.Errorf("refusing to write pid file through symlink %s", s.pidPath)
+		}
+		pidContent := fmt.Sprintf("%d\n", os.Getpid())
+		if err := os.WriteFile(s.pidPath, []byte(pidContent), 0600); err != nil {
+			_ = l.Close()
+			return fmt.Errorf("failed to write pid file %s: %w", s.pidPath, err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) acceptLoop(l net.Listener, sem *semaphore.Weighted, readTimeout, writeTimeout, maxConnLifetime time.Duration, maxReqsPerConn int) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -402,48 +427,10 @@ func (s *Server) processRequest(req Request) Response {
 		}
 
 	case ActionVet:
-		if s.service == nil {
-			return Response{
-				Success: false,
-				Error:   "vetting service is uninitialized in daemon",
-			}
-		}
-
-		if req.Ecosystem == "" || req.Package == "" {
-			return Response{
-				Success: false,
-				Error:   "ecosystem and package are required for vet action",
-			}
-		}
-
-		ctx, cancel := context.WithTimeout(s.baseCtx(), 12*time.Second)
-		defer cancel()
-
-		report, err := s.service.Vet(ctx, req.Ecosystem, req.Package, req.Version)
-		if err != nil {
-			return Response{
-				Success: false,
-				Error:   err.Error(),
-			}
-		}
-
-		if report.Cached {
-			s.cacheHits.Add(1)
-		} else {
-			s.cacheMisses.Add(1)
-		}
-
-		return Response{
-			Success:   true,
-			Report:    report,
-			LatencyMs: time.Since(start).Milliseconds(),
-		}
+		return s.handleVetAction(req, start)
 
 	case ActionShutdown:
-		return Response{
-			Success:   true,
-			LatencyMs: time.Since(start).Milliseconds(),
-		}
+		return Response{Success: true, LatencyMs: time.Since(start).Milliseconds()}
 
 	case ActionRegisterAgent:
 		if s.telemetryBus == nil || s.telemetryBus.Killswitch() == nil {
@@ -452,46 +439,51 @@ func (s *Server) processRequest(req Request) Response {
 		if err := s.telemetryBus.Killswitch().RegisterAgentPID(req.TargetPID); err != nil {
 			return Response{Success: false, Error: err.Error()}
 		}
-		return Response{
-			Success:   true,
-			LatencyMs: time.Since(start).Milliseconds(),
-		}
+		return Response{Success: true, LatencyMs: time.Since(start).Milliseconds()}
 
 	case ActionUnregisterAgent:
 		if s.telemetryBus != nil && s.telemetryBus.Killswitch() != nil {
 			s.telemetryBus.Killswitch().UnregisterAgentPID(req.TargetPID)
 		}
-		return Response{
-			Success:   true,
-			LatencyMs: time.Since(start).Milliseconds(),
-		}
+		return Response{Success: true, LatencyMs: time.Since(start).Milliseconds()}
 
 	case ActionTelemetryIngest:
 		if req.Telemetry == nil {
-			return Response{
-				Success: false,
-				Error:   "telemetry payload is required for telemetry_ingest action",
-			}
+			return Response{Success: false, Error: "telemetry payload is required for telemetry_ingest action"}
 		}
 		if s.telemetryBus != nil {
 			if err := s.telemetryBus.Ingest(req.Telemetry); err != nil {
-				return Response{
-					Success: false,
-					Error:   err.Error(),
-				}
+				return Response{Success: false, Error: err.Error()}
 			}
 		}
-		return Response{
-			Success:   true,
-			LatencyMs: time.Since(start).Milliseconds(),
-		}
+		return Response{Success: true, LatencyMs: time.Since(start).Milliseconds()}
 
 	default:
-		return Response{
-			Success: false,
-			Error:   fmt.Sprintf("unknown action: %s", req.Action),
-		}
+		return Response{Success: false, Error: fmt.Sprintf("unknown action: %s", req.Action)}
 	}
+}
+
+func (s *Server) handleVetAction(req Request, start time.Time) Response {
+	if s.service == nil {
+		return Response{Success: false, Error: "vetting service is uninitialized in daemon"}
+	}
+	if req.Ecosystem == "" || req.Package == "" {
+		return Response{Success: false, Error: "ecosystem and package are required for vet action"}
+	}
+
+	ctx, cancel := context.WithTimeout(s.baseCtx(), 12*time.Second)
+	defer cancel()
+
+	report, err := s.service.Vet(ctx, req.Ecosystem, req.Package, req.Version)
+	if err != nil {
+		return Response{Success: false, Error: err.Error()}
+	}
+	if report.Cached {
+		s.cacheHits.Add(1)
+	} else {
+		s.cacheMisses.Add(1)
+	}
+	return Response{Success: true, Report: report, LatencyMs: time.Since(start).Milliseconds()}
 }
 
 func (s *Server) sendResponse(w *bufio.Writer, resp Response) error {

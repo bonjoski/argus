@@ -107,53 +107,15 @@ func ParseAndValidatePackageSpec(eco model.Ecosystem, raw string) (name, version
 		return "", "", fmt.Errorf("unexpected flag token in package target %q", raw)
 	}
 
-	// Unwrap npm: protocol aliases (e.g. benign-name@npm:malicious-pkg@1.2.3 or npm:malicious-pkg@^1.0.0)
-	const maxAliasDepth = 4
-	aliasDepth := 0
-	for {
-		if err := rejectDirectBypassProtocols(spec, raw); err != nil {
-			return "", "", err
-		}
-		if strings.HasPrefix(strings.ToLower(spec), "npm:") {
-			aliasDepth++
-			if aliasDepth > maxAliasDepth {
-				return "", "", fmt.Errorf("excessive npm: alias nesting in %q", raw)
-			}
-			spec = strings.TrimSpace(spec[4:])
-			if spec == "" {
-				return "", "", fmt.Errorf("empty target in npm: alias %q", raw)
-			}
-			continue
-		}
-
-		n, v, hasAt := splitAtVersion(spec)
-		if hasAt && strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "npm:") {
-			aliasDepth++
-			if aliasDepth > maxAliasDepth {
-				return "", "", fmt.Errorf("excessive npm: alias nesting in %q", raw)
-			}
-			if strings.TrimSpace(n) == "" {
-				return "", "", fmt.Errorf("invalid alias name in %q", raw)
-			}
-			spec = strings.TrimSpace(strings.TrimSpace(v)[4:])
-			if spec == "" {
-				return "", "", fmt.Errorf("empty target in npm: alias %q", raw)
-			}
-			continue
-		}
-		break
-	}
-
-	if err := rejectDirectBypassProtocols(spec, raw); err != nil {
+	spec, err = unwrapNPMAliasSpec(spec, raw)
+	if err != nil {
 		return "", "", err
 	}
 
 	if eco == model.EcosystemPyPI {
 		return parsePyPISpec(spec, raw)
 	}
-
 	if eco == model.EcosystemPackagist {
-		// Composer supports vendor/pkg:^1.0 or vendor/pkg@dev
 		if colonIdx := strings.IndexByte(spec, ':'); colonIdx != -1 {
 			pkgPart := strings.TrimSpace(spec[:colonIdx])
 			verPart := strings.TrimSpace(spec[colonIdx+1:])
@@ -173,22 +135,62 @@ func ParseAndValidatePackageSpec(eco model.Ecosystem, raw string) (name, version
 			return "", "", err
 		}
 	}
-
-	// Ecosystem-specific structural guards
 	if eco == model.EcosystemNPM {
-		// Unscoped npm specs containing '/' are GitHub repo shorthands (e.g. attacker/repo#branch)
-		// or local paths that bypass the npm registry!
-		if strings.HasPrefix(pkgName, "@") {
-			parts := strings.Split(pkgName, "/")
-			if len(parts) != 2 || parts[0] == "@" || parts[1] == "" || strings.Contains(pkgName, "#") {
-				return "", "", fmt.Errorf("invalid scoped npm package %q (VCS/shorthand specs are blocked)", raw)
-			}
-		} else if strings.ContainsAny(pkgName, "/\\#") {
-			return "", "", fmt.Errorf("unscoped npm specification %q contains path/GitHub shorthand characters; direct VCS/tarball installs are blocked", raw)
+		if err := validateNPMPackageName(pkgName, raw); err != nil {
+			return "", "", err
 		}
 	}
-
 	return pkgName, ver, nil
+}
+
+func unwrapNPMAliasSpec(spec, raw string) (string, error) {
+	const maxAliasDepth = 4
+	for aliasDepth := 0; ; {
+		if err := rejectDirectBypassProtocols(spec, raw); err != nil {
+			return "", err
+		}
+		if strings.HasPrefix(strings.ToLower(spec), "npm:") {
+			aliasDepth++
+			if aliasDepth > maxAliasDepth {
+				return "", fmt.Errorf("excessive npm: alias nesting in %q", raw)
+			}
+			spec = strings.TrimSpace(spec[4:])
+			if spec == "" {
+				return "", fmt.Errorf("empty target in npm: alias %q", raw)
+			}
+			continue
+		}
+		n, v, hasAt := splitAtVersion(spec)
+		if hasAt && strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "npm:") {
+			aliasDepth++
+			if aliasDepth > maxAliasDepth {
+				return "", fmt.Errorf("excessive npm: alias nesting in %q", raw)
+			}
+			if strings.TrimSpace(n) == "" {
+				return "", fmt.Errorf("invalid alias name in %q", raw)
+			}
+			spec = strings.TrimSpace(strings.TrimSpace(v)[4:])
+			if spec == "" {
+				return "", fmt.Errorf("empty target in npm: alias %q", raw)
+			}
+			continue
+		}
+		return spec, nil
+	}
+}
+
+func validateNPMPackageName(pkgName, raw string) error {
+	if strings.HasPrefix(pkgName, "@") {
+		parts := strings.Split(pkgName, "/")
+		if len(parts) != 2 || parts[0] == "@" || parts[1] == "" || strings.Contains(pkgName, "#") {
+			return fmt.Errorf("invalid scoped npm package %q (VCS/shorthand specs are blocked)", raw)
+		}
+		return nil
+	}
+	if strings.ContainsAny(pkgName, "/\\#") {
+		return fmt.Errorf("unscoped npm specification %q contains path/GitHub shorthand characters; direct VCS/tarball installs are blocked", raw)
+	}
+	return nil
 }
 
 func splitAtVersion(spec string) (name, version string, hasAt bool) {

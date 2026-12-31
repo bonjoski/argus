@@ -130,6 +130,10 @@ func (a *CratesAdapter) FetchProvenance(ctx context.Context, pkgName, version st
 		return nil, "", fmt.Errorf("failed to parse crates.io JSON response: %w", err)
 	}
 
+	return buildCratesProvenance(pkgName, version, &doc), etag, nil
+}
+
+func buildCratesProvenance(pkgName, version string, doc *cratesDoc) *model.PackageProvenance {
 	targetVersion := version
 	if targetVersion == "" || targetVersion == "latest" {
 		targetVersion = doc.Crate.MaxVersion
@@ -138,7 +142,6 @@ func (a *CratesAdapter) FetchProvenance(ctx context.Context, pkgName, version st
 		}
 	}
 
-	// Locate version item
 	var selectedVersion *cratesVersionItem
 	for i := range doc.Versions {
 		if doc.Versions[i].Num == targetVersion {
@@ -152,13 +155,9 @@ func (a *CratesAdapter) FetchProvenance(ctx context.Context, pkgName, version st
 	}
 
 	prov := &model.PackageProvenance{
-		Name:            doc.Crate.Name,
-		Ecosystem:       model.EcosystemCargo,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   len(doc.Versions),
-		RepositoryURL:   doc.Crate.Repository,
+		Name: doc.Crate.Name, Ecosystem: model.EcosystemCargo, ResolvedVersion: targetVersion,
+		TotalReleases: len(doc.Versions), RepositoryURL: doc.Crate.Repository,
 	}
-
 	if prov.Name == "" {
 		prov.Name = pkgName
 	}
@@ -166,34 +165,24 @@ func (a *CratesAdapter) FetchProvenance(ctx context.Context, pkgName, version st
 		prov.RepositoryURL = doc.Crate.Homepage
 	}
 
-	// Parse timestamps
 	if doc.Crate.CreatedAt != "" {
-		if t, err := time.Parse(time.RFC3339Nano, doc.Crate.CreatedAt); err == nil {
-			prov.FirstReleaseDate = t
-		} else if t, err := time.Parse(time.RFC3339, doc.Crate.CreatedAt); err == nil {
+		if t, err := parseRFC3339Any(doc.Crate.CreatedAt); err == nil {
 			prov.FirstReleaseDate = t
 		}
 	}
-
 	if selectedVersion != nil && selectedVersion.CreatedAt != "" {
-		if t, err := time.Parse(time.RFC3339Nano, selectedVersion.CreatedAt); err == nil {
-			prov.LatestReleaseDate = t
-		} else if t, err := time.Parse(time.RFC3339, selectedVersion.CreatedAt); err == nil {
+		if t, err := parseRFC3339Any(selectedVersion.CreatedAt); err == nil {
 			prov.LatestReleaseDate = t
 		}
 	} else if doc.Crate.UpdatedAt != "" {
-		if t, err := time.Parse(time.RFC3339Nano, doc.Crate.UpdatedAt); err == nil {
-			prov.LatestReleaseDate = t
-		} else if t, err := time.Parse(time.RFC3339, doc.Crate.UpdatedAt); err == nil {
+		if t, err := parseRFC3339Any(doc.Crate.UpdatedAt); err == nil {
 			prov.LatestReleaseDate = t
 		}
 	}
 
-	// Calculate weekly downloads
 	if doc.Crate.RecentDownloads != nil && *doc.Crate.RecentDownloads > 0 {
-		// crates.io recent_downloads spans roughly 90 days (~13 weeks)
 		prov.WeeklyDownloads = *doc.Crate.RecentDownloads / 12
-		if prov.WeeklyDownloads == 0 && *doc.Crate.RecentDownloads > 0 {
+		if prov.WeeklyDownloads == 0 {
 			prov.WeeklyDownloads = *doc.Crate.RecentDownloads
 		}
 	} else if doc.Crate.Downloads > 0 {
@@ -203,7 +192,6 @@ func (a *CratesAdapter) FetchProvenance(ctx context.Context, pkgName, version st
 		}
 	}
 
-	// Checksum and download URL
 	if selectedVersion != nil {
 		if selectedVersion.Checksum != "" {
 			prov.IntegrityHash = "sha256-" + selectedVersion.Checksum
@@ -216,6 +204,12 @@ func (a *CratesAdapter) FetchProvenance(ctx context.Context, pkgName, version st
 			}
 		}
 	}
+	return prov
+}
 
-	return prov, etag, nil
+func parseRFC3339Any(s string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, s)
 }

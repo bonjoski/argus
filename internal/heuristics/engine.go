@@ -64,110 +64,76 @@ func isVetoRule(ruleID string) bool {
 
 // Evaluate applies all penalties and offsets, returning a complete RiskReport.
 func (e *Engine) Evaluate(prov *model.PackageProvenance) *model.RiskReport {
-	var penaltyFindings []model.HeuristicFinding
-	totalPenalties := 0
-	vetoPenalties := 0
-	hygienePenalties := 0
-	hasVeto := false
+	penaltyFindings, totalPenalties, vetoPenalties, hygienePenalties, hasVeto := e.evaluatePenalties(prov)
+	offsetFindings, totalOffsets := e.evaluateOffsets(prov)
 
+	// Reputational offsets can only mitigate hygiene penalties (HR-01, HR-02, HR-03, HR-04, etc.).
+	// Identity impersonation and malice findings (HR-05B, HR-06, HR-10, HR-11) cannot be washed out by offsets.
+	effectiveOffsets := min(totalOffsets, hygienePenalties)
+	rawScore := vetoPenalties + (hygienePenalties - effectiveOffsets)
+	if prov.IsSecurityTombstone || prov.ResolvedVersion == "0.0.1-security" {
+		rawScore = 100
+	}
+	clampedScore := max(0, min(100, rawScore))
+
+	riskLevel := model.ComputeRiskLevel(clampedScore)
+	verdict, blocked, safe, action := classifyEvaluatedRisk(clampedScore, riskLevel, hasVeto, prov.IsSecurityTombstone)
+
+	return &model.RiskReport{
+		Package: prov.Name, Ecosystem: prov.Ecosystem, ResolvedVersion: prov.ResolvedVersion,
+		IntegrityHash: prov.IntegrityHash, TotalScore: clampedScore, TotalPenalties: totalPenalties,
+		TotalOffsets: totalOffsets, RiskLevel: riskLevel, Verdict: verdict, Blocked: blocked,
+		Safe: safe, Action: action, Penalties: penaltyFindings, Offsets: offsetFindings,
+		Provenance: *prov, EvaluationTime: time.Now(),
+	}
+}
+
+func (e *Engine) evaluatePenalties(prov *model.PackageProvenance) (findings []model.HeuristicFinding, total, veto, hygiene int, hasVeto bool) {
 	for _, rule := range e.penalties {
 		triggered, meta := rule.Evaluate(prov)
-		finding := model.HeuristicFinding{
-			RuleID:      rule.ID(),
-			Name:        rule.Name(),
-			Points:      rule.Points(),
-			Description: rule.Description(),
-			Triggered:   triggered,
-			Metadata:    meta,
-		}
-		penaltyFindings = append(penaltyFindings, finding)
+		findings = append(findings, model.HeuristicFinding{
+			RuleID: rule.ID(), Name: rule.Name(), Points: rule.Points(),
+			Description: rule.Description(), Triggered: triggered, Metadata: meta,
+		})
 		if triggered {
-			totalPenalties += rule.Points()
+			total += rule.Points()
 			if isVetoRule(rule.ID()) {
-				vetoPenalties += rule.Points()
+				veto += rule.Points()
 				hasVeto = true
 			} else {
-				hygienePenalties += rule.Points()
+				hygiene += rule.Points()
 			}
 		}
 	}
+	return findings, total, veto, hygiene, hasVeto
+}
 
+func (e *Engine) evaluateOffsets(prov *model.PackageProvenance) ([]model.MitigatingOffsetFinding, int) {
 	var offsetFindings []model.MitigatingOffsetFinding
 	totalOffsets := 0
-
 	for _, offset := range e.offsets {
 		var triggered bool
 		var meta map[string]any
 		if !prov.IsSecurityTombstone && prov.ResolvedVersion != "0.0.1-security" {
 			triggered, meta = offset.Evaluate(prov)
 		}
-		finding := model.MitigatingOffsetFinding{
-			OffsetID:    offset.ID(),
-			Name:        offset.Name(),
-			Credits:     offset.Credits(),
-			Description: offset.Description(),
-			Triggered:   triggered,
-			Metadata:    meta,
-		}
-		offsetFindings = append(offsetFindings, finding)
+		offsetFindings = append(offsetFindings, model.MitigatingOffsetFinding{
+			OffsetID: offset.ID(), Name: offset.Name(), Credits: offset.Credits(),
+			Description: offset.Description(), Triggered: triggered, Metadata: meta,
+		})
 		if triggered {
 			totalOffsets += offset.Credits()
 		}
 	}
+	return offsetFindings, totalOffsets
+}
 
-	// Reputational offsets can only mitigate hygiene penalties (HR-01, HR-02, HR-03, HR-04, etc.).
-	// Identity impersonation and malice findings (HR-05B, HR-06, HR-10, HR-11) cannot be washed out by offsets.
-	effectiveOffsets := totalOffsets
-	if effectiveOffsets > hygienePenalties {
-		effectiveOffsets = hygienePenalties
+func classifyEvaluatedRisk(clampedScore int, riskLevel model.RiskLevel, hasVeto, isTombstone bool) (verdict model.Verdict, blocked, safe bool, action string) {
+	if clampedScore >= 80 || riskLevel == model.RiskLevelCritical || (hasVeto && clampedScore >= 50) || isTombstone {
+		return model.VerdictBlock, true, false, "block"
 	}
-
-	rawScore := vetoPenalties + (hygienePenalties - effectiveOffsets)
-	if prov.IsSecurityTombstone || prov.ResolvedVersion == "0.0.1-security" {
-		rawScore = 100
+	if riskLevel == model.RiskLevelHigh || riskLevel == model.RiskLevelMedium || hasVeto {
+		return model.VerdictWarn, false, false, "warn"
 	}
-
-	clampedScore := rawScore
-	if clampedScore < 0 {
-		clampedScore = 0
-	} else if clampedScore > 100 {
-		clampedScore = 100
-	}
-
-	riskLevel := model.ComputeRiskLevel(clampedScore)
-	verdict := model.VerdictAllow
-	blocked := false
-	safe := true
-	action := "allow"
-
-	if clampedScore >= 80 || riskLevel == model.RiskLevelCritical || (hasVeto && clampedScore >= 50) || prov.IsSecurityTombstone {
-		verdict = model.VerdictBlock
-		blocked = true
-		safe = false
-		action = "block"
-	} else if riskLevel == model.RiskLevelHigh || riskLevel == model.RiskLevelMedium || hasVeto {
-		verdict = model.VerdictWarn
-		blocked = false
-		safe = false
-		action = "warn"
-	}
-
-	return &model.RiskReport{
-		Package:         prov.Name,
-		Ecosystem:       prov.Ecosystem,
-		ResolvedVersion: prov.ResolvedVersion,
-		IntegrityHash:   prov.IntegrityHash,
-		TotalScore:      clampedScore,
-		TotalPenalties:  totalPenalties,
-		TotalOffsets:    totalOffsets,
-		RiskLevel:       riskLevel,
-		Verdict:         verdict,
-		Blocked:         blocked,
-		Safe:            safe,
-		Action:          action,
-		Penalties:       penaltyFindings,
-		Offsets:         offsetFindings,
-		Provenance:      *prov,
-		EvaluationTime:  time.Now(),
-	}
+	return model.VerdictAllow, false, true, "allow"
 }

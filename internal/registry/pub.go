@@ -114,9 +114,16 @@ func (a *PubAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 		return nil, "", fmt.Errorf("no versions found for package %q on pub.dev", pkgName)
 	}
 
+	prov, err := buildPubProvenance(pkgName, version, &doc)
+	if err != nil {
+		return nil, "", err
+	}
+	return prov, etag, nil
+}
+
+func buildPubProvenance(pkgName, version string, doc *pubPackageDoc) (*model.PackageProvenance, error) {
 	targetVersion := version
 	var selectedVersion *pubVersionItem
-
 	if targetVersion != "" && targetVersion != "latest" {
 		for i := range doc.Versions {
 			if strings.EqualFold(doc.Versions[i].Version, targetVersion) || strings.EqualFold(doc.Versions[i].Version, "v"+targetVersion) {
@@ -125,7 +132,6 @@ func (a *PubAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 			}
 		}
 	}
-
 	if selectedVersion == nil {
 		if doc.Latest.Version != "" {
 			selectedVersion = &doc.Latest
@@ -135,46 +141,28 @@ func (a *PubAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 			targetVersion = selectedVersion.Version
 		}
 	}
-
 	if selectedVersion == nil {
-		return nil, "", fmt.Errorf("could not resolve version for package %q on pub.dev", pkgName)
-	}
-
-	totalReleases := len(doc.Versions)
-	if totalReleases == 0 {
-		totalReleases = 1
+		return nil, fmt.Errorf("could not resolve version for package %q on pub.dev", pkgName)
 	}
 
 	prov := &model.PackageProvenance{
-		Name:            pkgName,
-		Ecosystem:       model.EcosystemPub,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   totalReleases,
+		Name: pkgName, Ecosystem: model.EcosystemPub, ResolvedVersion: targetVersion,
+		TotalReleases: max(1, len(doc.Versions)), TarballURL: selectedVersion.ArchiveURL,
 	}
-
-	// Author
 	if selectedVersion.Pubspec.Author != "" {
 		prov.AuthorName = selectedVersion.Pubspec.Author
 	} else if len(selectedVersion.Pubspec.Authors) > 0 {
 		prov.AuthorName = selectedVersion.Pubspec.Authors[0]
 	}
-
-	// Repository / VCS
 	if selectedVersion.Pubspec.Repository != "" {
 		prov.RepositoryURL = selectedVersion.Pubspec.Repository
 	} else if selectedVersion.Pubspec.Homepage != "" {
 		prov.RepositoryURL = selectedVersion.Pubspec.Homepage
 	}
-
-	// Tarball & Hash
-	if selectedVersion.ArchiveURL != "" {
-		prov.TarballURL = selectedVersion.ArchiveURL
-	}
 	if selectedVersion.ArchiveSha256 != "" {
 		prov.IntegrityHash = "sha256-" + selectedVersion.ArchiveSha256
 	}
 
-	// Release timeline
 	var earliestTime, latestTime time.Time
 	for _, v := range doc.Versions {
 		if v.Published != "" {
@@ -188,16 +176,12 @@ func (a *PubAdapter) FetchProvenance(ctx context.Context, pkgName, version strin
 			}
 		}
 	}
-
 	if earliestTime.IsZero() && selectedVersion.Published != "" {
 		if t, err := time.Parse(time.RFC3339, selectedVersion.Published); err == nil {
-			earliestTime = t
-			latestTime = t
+			earliestTime, latestTime = t, t
 		}
 	}
-
 	prov.FirstReleaseDate = earliestTime
 	prov.LatestReleaseDate = latestTime
-
-	return prov, etag, nil
+	return prov, nil
 }

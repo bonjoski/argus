@@ -160,28 +160,55 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 		return nil, fmt.Errorf("registry resolution failed: %w", err)
 	}
 
-	if eco != model.EcosystemPyPI {
-		if expectedZipIntegrity != "" && prov.IntegrityHash != "" && prov.IntegrityHash != expectedZipIntegrity {
-			return nil, fmt.Errorf("package %s@%s integrity mismatch: expected %s, registry reported %s",
-				pkgName, prov.ResolvedVersion, expectedZipIntegrity, prov.IntegrityHash)
-		}
-		if expectedGoModIntegrity != "" && eco == model.EcosystemGo {
-			if prov.GoModIntegrityHash == "" {
-				return nil, fmt.Errorf("package %s@%s go.mod integrity unavailable from checksum DB (fail-closed)",
-					pkgName, prov.ResolvedVersion)
-			}
-			if prov.GoModIntegrityHash != expectedGoModIntegrity {
-				return nil, fmt.Errorf("package %s@%s go.mod integrity mismatch: expected %s, registry reported %s",
-					pkgName, prov.ResolvedVersion, expectedGoModIntegrity, prov.GoModIntegrityHash)
-			}
-		}
+	if err := verifyExpectedIntegrity(eco, pkgName, prov, expectedZipIntegrity, expectedGoModIntegrity); err != nil {
+		return nil, err
 	}
 
-	// 3. Stage 2: Fan-Out Parallel Probes (VCS Verification & Pre-Flight AST Inspection)
+	// 3. Stage 2: Fan-Out Parallel Probes (VCS Verification, Sigstore, & Pre-Flight AST Inspection)
+	subProbeDegraded, sigstoreDegraded := s.runVettingSubProbes(ctx, eco, prov)
+
+	// 4. Stage 3: In-Memory Scoring Evaluation
+	report := s.evaluator.Evaluate(prov)
+	report.IntegrityHash = prov.IntegrityHash
+	report.LatencyMs = time.Since(start).Milliseconds()
+	report.Cached = false
+
+	// 5. Cache the Result ONLY if sub-probes did not time out / degrade on a non-BLOCK verdict (or during a Sigstore outage) (ARG-04)
+	isNonBlocked := !report.Blocked && report.RiskLevel != model.RiskLevelCritical
+	if s.cache != nil && report.ResolvedVersion != "" && !sigstoreDegraded && (!subProbeDegraded || !isNonBlocked) {
+		_ = s.cache.SetReport(ctx, report, etag, s.defaultTTL)
+		_ = s.cache.SetProvenance(ctx, prov, etag, s.defaultTTL)
+	}
+
+	return report, nil
+}
+
+func verifyExpectedIntegrity(eco model.Ecosystem, pkgName string, prov *model.PackageProvenance, expectedZipIntegrity, expectedGoModIntegrity string) error {
+	if eco == model.EcosystemPyPI {
+		return nil
+	}
+	if expectedZipIntegrity != "" && prov.IntegrityHash != "" && prov.IntegrityHash != expectedZipIntegrity {
+		return fmt.Errorf("package %s@%s integrity mismatch: expected %s, registry reported %s",
+			pkgName, prov.ResolvedVersion, expectedZipIntegrity, prov.IntegrityHash)
+	}
+	if expectedGoModIntegrity != "" && eco == model.EcosystemGo {
+		if prov.GoModIntegrityHash == "" {
+			return fmt.Errorf("package %s@%s go.mod integrity unavailable from checksum DB (fail-closed)",
+				pkgName, prov.ResolvedVersion)
+		}
+		if prov.GoModIntegrityHash != expectedGoModIntegrity {
+			return fmt.Errorf("package %s@%s go.mod integrity mismatch: expected %s, registry reported %s",
+				pkgName, prov.ResolvedVersion, expectedGoModIntegrity, prov.GoModIntegrityHash)
+		}
+	}
+	return nil
+}
+
+func (s *VettingService) runVettingSubProbes(ctx context.Context, eco model.Ecosystem, prov *model.PackageProvenance) (subProbeDegraded, sigstoreDegraded bool) {
 	var wg sync.WaitGroup
-	var subProbeDegraded atomic.Bool
+	var degraded atomic.Bool
 	if prov.WeeklyDownloadsUnavailable {
-		subProbeDegraded.Store(true)
+		degraded.Store(true)
 	}
 
 	if prov.RepositoryURL == "" {
@@ -190,32 +217,7 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			vcsCtx, cancel := context.WithTimeout(ctx, 4000*time.Millisecond)
-			defer cancel()
-
-			var (
-				res    *vcs.VCSResult
-				vcsErr error
-			)
-			if ov, ok := s.vcs.(vcs.OptionsVerifier); ok {
-				res, vcsErr = ov.VerifyWithOptions(vcsCtx, eco, prov.Name, prov.RepositoryURL, vcs.VerifyOptions{
-					Directory: prov.RepositoryDirectory,
-					Version:   prov.ResolvedVersion,
-				})
-			} else {
-				res, vcsErr = s.vcs.Verify(vcsCtx, eco, prov.Name, prov.RepositoryURL)
-			}
-			if vcsErr != nil || res == nil {
-				subProbeDegraded.Store(true)
-				prov.VCSStatus = model.VCSStatusInconclusive
-				return
-			}
-			if res.Degraded {
-				subProbeDegraded.Store(true)
-			}
-			prov.VCSStatus = res.Status
-			prov.RepositoryManifestName = res.ManifestName
-			prov.RepositoryAgeMonths = res.AgeMonths
+			s.probeVCS(ctx, eco, prov, &degraded)
 		}()
 	}
 
@@ -233,69 +235,91 @@ func (s *VettingService) vetUncached(ctx context.Context, start time.Time, eco m
 		}(prov.AttestationURL, prov.Name, prov.ResolvedVersion, prov.IntegrityHash, prov.RepositoryURL)
 	}
 
-	// If package declares install scripts, AST inspection MUST succeed before caching an ALLOW verdict
 	if prov.HasInstallScripts {
 		if prov.TarballURL == "" {
-			subProbeDegraded.Store(true)
+			degraded.Store(true)
 		} else {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				inspCtx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
-				defer cancel()
-
-				insp := inspector.New(nil)
-				res, inspErr := insp.InspectURL(inspCtx, prov.TarballURL)
-				if inspErr != nil || res == nil {
-					subProbeDegraded.Store(true)
-					return
-				}
-				if res.IsDangerous {
-					prov.HasSuspiciousAST = true
-					for _, f := range res.Findings {
-						prov.SuspiciousFindings = append(prov.SuspiciousFindings,
-							fmt.Sprintf("%s:%d: [%s] %s", f.File, f.Line, f.Category, f.Snippet))
-					}
-				}
+				probeInstallScriptsAST(ctx, prov, &degraded)
 			}()
 		}
 	}
 	wg.Wait()
 
-	sigstoreDegraded := false
-	if prov.Ecosystem == model.EcosystemNPM && prov.HasSigstoreProvenance {
-		switch {
-		case prov.AttestationURL == "" || s.sigstore == nil:
-			prov.HasSigstoreProvenance = false
-		case sigRes != nil && sigRes.Degraded:
-			subProbeDegraded.Store(true)
-			sigstoreDegraded = true
-			prov.HasSigstoreProvenance = false
-		case sigErr != nil || sigRes == nil || !sigRes.Verified:
-			prov.HasSigstoreProvenance = false
-		case sigRes.Verified:
-			prov.SigstoreSourceRepository = sigRes.SourceRepository
-			prov.SigstoreRepoVerified = sigRes.RepoBound
-			if prov.RepositoryURL != "" && !sigRes.RepoBound {
-				prov.HasSigstoreProvenance = false
-			}
+	sigstoreDegraded = s.reconcileSigstoreProbe(prov, sigRes, sigErr, &degraded)
+	return degraded.Load(), sigstoreDegraded
+}
+
+func (s *VettingService) probeVCS(ctx context.Context, eco model.Ecosystem, prov *model.PackageProvenance, degraded *atomic.Bool) {
+	vcsCtx, cancel := context.WithTimeout(ctx, 4000*time.Millisecond)
+	defer cancel()
+
+	var (
+		res    *vcs.VCSResult
+		vcsErr error
+	)
+	if ov, ok := s.vcs.(vcs.OptionsVerifier); ok {
+		res, vcsErr = ov.VerifyWithOptions(vcsCtx, eco, prov.Name, prov.RepositoryURL, vcs.VerifyOptions{
+			Directory: prov.RepositoryDirectory,
+			Version:   prov.ResolvedVersion,
+		})
+	} else {
+		res, vcsErr = s.vcs.Verify(vcsCtx, eco, prov.Name, prov.RepositoryURL)
+	}
+	if vcsErr != nil || res == nil {
+		degraded.Store(true)
+		prov.VCSStatus = model.VCSStatusInconclusive
+		return
+	}
+	if res.Degraded {
+		degraded.Store(true)
+	}
+	prov.VCSStatus = res.Status
+	prov.RepositoryManifestName = res.ManifestName
+	prov.RepositoryAgeMonths = res.AgeMonths
+}
+
+func probeInstallScriptsAST(ctx context.Context, prov *model.PackageProvenance, degraded *atomic.Bool) {
+	inspCtx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
+	defer cancel()
+
+	res, inspErr := inspector.New(nil).InspectURL(inspCtx, prov.TarballURL)
+	if inspErr != nil || res == nil {
+		degraded.Store(true)
+		return
+	}
+	if res.IsDangerous {
+		prov.HasSuspiciousAST = true
+		for _, f := range res.Findings {
+			prov.SuspiciousFindings = append(prov.SuspiciousFindings,
+				fmt.Sprintf("%s:%d: [%s] %s", f.File, f.Line, f.Category, f.Snippet))
 		}
 	}
+}
 
-	// 4. Stage 3: In-Memory Scoring Evaluation
-	report := s.evaluator.Evaluate(prov)
-	report.IntegrityHash = prov.IntegrityHash
-	report.LatencyMs = time.Since(start).Milliseconds()
-	report.Cached = false
-
-	// 5. Cache the Result ONLY if sub-probes did not time out / degrade on a non-BLOCK verdict (or during a Sigstore outage) (ARG-04)
-	isNonBlocked := !report.Blocked && report.RiskLevel != model.RiskLevelCritical
-	if s.cache != nil && report.ResolvedVersion != "" && !(sigstoreDegraded || (subProbeDegraded.Load() && isNonBlocked)) {
-		_ = s.cache.SetReport(ctx, report, etag, s.defaultTTL)
-		_ = s.cache.SetProvenance(ctx, prov, etag, s.defaultTTL)
+func (s *VettingService) reconcileSigstoreProbe(prov *model.PackageProvenance, sigRes *sigstore.Result, sigErr error, degraded *atomic.Bool) bool {
+	if prov.Ecosystem != model.EcosystemNPM || !prov.HasSigstoreProvenance {
+		return false
 	}
-
-	return report, nil
+	switch {
+	case prov.AttestationURL == "" || s.sigstore == nil:
+		prov.HasSigstoreProvenance = false
+	case sigRes != nil && sigRes.Degraded:
+		degraded.Store(true)
+		prov.HasSigstoreProvenance = false
+		return true
+	case sigErr != nil || sigRes == nil || !sigRes.Verified:
+		prov.HasSigstoreProvenance = false
+	case sigRes.Verified:
+		prov.SigstoreSourceRepository = sigRes.SourceRepository
+		prov.SigstoreRepoVerified = sigRes.RepoBound
+		if prov.RepositoryURL != "" && !sigRes.RepoBound {
+			prov.HasSigstoreProvenance = false
+		}
+	}
+	return false
 }
 
 func cloneRiskReport(src *model.RiskReport) *model.RiskReport {

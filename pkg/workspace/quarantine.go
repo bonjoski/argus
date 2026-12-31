@@ -90,63 +90,72 @@ func quarantineFindings(root *os.Root, findings []Finding, maxCopyBytes int64) (
 
 	var moved []string
 	for _, rel := range targets {
-		fi, err := root.Lstat(rel)
+		dst, ok, err := quarantineSingleFile(root, runDir, rel, maxCopyBytes)
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return moved, fmt.Errorf("lstat %s for quarantine: %w", sanitizeQuarantineRelPath(rel), err)
+			return moved, err
 		}
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			continue
+		if ok {
+			moved = append(moved, dst)
 		}
-
-		safeDstRel := sanitizeQuarantineRelPath(rel)
-		if safeDstRel == "" || safeDstRel == "." || !fs.ValidPath(safeDstRel) {
-			return moved, fmt.Errorf("invalid sanitized quarantine destination for %q", safeDstRel)
-		}
-		dst := runDir + "/" + safeDstRel
-		dstParent := filepath.ToSlash(filepath.Dir(dst))
-		if err := ensureRootDir(root, dstParent, 0700); err != nil {
-			return moved, fmt.Errorf("create quarantine subdir %s: %w", dstParent, err)
-		}
-
-		srcFile, err := root.Open(rel)
-		if err != nil {
-			return moved, fmt.Errorf("open %s for quarantine: %w", rel, err)
-		}
-		if openFi, stErr := srcFile.Stat(); stErr != nil || !openFi.Mode().IsRegular() {
-			srcFile.Close()
-			continue
-		}
-		dstFile, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			srcFile.Close()
-			return moved, fmt.Errorf("create quarantine file %s: %w", dst, err)
-		}
-
-		// Bound copy size to prevent DoS/disk exhaustion during quarantine
-		n, copyErr := io.Copy(dstFile, io.LimitReader(srcFile, maxCopyBytes+1))
-		closeDstErr := dstFile.Close()
-		srcFile.Close()
-		if copyErr != nil || closeDstErr != nil || n > maxCopyBytes {
-			_ = root.Remove(dst)
-			if copyErr != nil {
-				return moved, fmt.Errorf("copy %s to quarantine: %w", rel, copyErr)
-			}
-			if n > maxCopyBytes {
-				return moved, fmt.Errorf("quarantine file %s exceeded %d byte bound", rel, maxCopyBytes)
-			}
-			return moved, fmt.Errorf("close quarantine file %s: %w", dst, closeDstErr)
-		}
-
-		if err := root.Remove(rel); err != nil {
-			return moved, fmt.Errorf("remove original poisoned file %s after quarantine copy: %w", rel, err)
-		}
-		moved = append(moved, dst)
 	}
 
 	return moved, nil
+}
+
+func quarantineSingleFile(root *os.Root, runDir, rel string, maxCopyBytes int64) (string, bool, error) {
+	fi, err := root.Lstat(rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("lstat %s for quarantine: %w", sanitizeQuarantineRelPath(rel), err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return "", false, nil
+	}
+
+	safeDstRel := sanitizeQuarantineRelPath(rel)
+	if safeDstRel == "" || safeDstRel == "." || !fs.ValidPath(safeDstRel) {
+		return "", false, fmt.Errorf("invalid sanitized quarantine destination for %q", safeDstRel)
+	}
+	dst := runDir + "/" + safeDstRel
+	dstParent := filepath.ToSlash(filepath.Dir(dst))
+	if dirErr := ensureRootDir(root, dstParent, 0700); dirErr != nil {
+		return "", false, fmt.Errorf("create quarantine subdir %s: %w", dstParent, dirErr)
+	}
+
+	srcFile, err := root.Open(rel)
+	if err != nil {
+		return "", false, fmt.Errorf("open %s for quarantine: %w", rel, err)
+	}
+	if openFi, stErr := srcFile.Stat(); stErr != nil || !openFi.Mode().IsRegular() {
+		_ = srcFile.Close()
+		return "", false, nil
+	}
+	dstFile, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		_ = srcFile.Close()
+		return "", false, fmt.Errorf("create quarantine file %s: %w", dst, err)
+	}
+
+	n, copyErr := io.Copy(dstFile, io.LimitReader(srcFile, maxCopyBytes+1))
+	closeDstErr := dstFile.Close()
+	_ = srcFile.Close()
+	if copyErr != nil || closeDstErr != nil || n > maxCopyBytes {
+		_ = root.Remove(dst)
+		if copyErr != nil {
+			return "", false, fmt.Errorf("copy %s to quarantine: %w", rel, copyErr)
+		}
+		if n > maxCopyBytes {
+			return "", false, fmt.Errorf("quarantine file %s exceeded %d byte bound", rel, maxCopyBytes)
+		}
+		return "", false, fmt.Errorf("close quarantine file %s: %w", dst, closeDstErr)
+	}
+
+	if err := root.Remove(rel); err != nil {
+		return "", false, fmt.Errorf("remove original poisoned file %s after quarantine copy: %w", rel, err)
+	}
+	return dst, true, nil
 }
 
 func ensureRootDir(root *os.Root, relDir string, perm os.FileMode) error {

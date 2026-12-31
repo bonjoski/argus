@@ -165,50 +165,7 @@ func (s *Server) processRequest(ctx context.Context, req *Request) (*Response, e
 		}, nil
 
 	case "tools/call":
-		var params CallToolParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return &Response{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error: &RPCError{
-					Code:    CodeInvalidParams,
-					Message: fmt.Sprintf("invalid tools/call params: %v", err),
-				},
-			}, nil
-		}
-
-		var result *CallToolResult
-		var callErr error
-
-		switch params.Name {
-		case "argus_vet":
-			result, callErr = s.toolHandler.HandleVet(ctx, params.Arguments)
-		default:
-			return &Response{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error: &RPCError{
-					Code:    CodeMethodNotFound,
-					Message: fmt.Sprintf("unknown tool: %s", params.Name),
-				},
-			}, nil
-		}
-
-		if callErr != nil {
-			return &Response{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Result: buildRuntimeErrorResult(
-					fmt.Sprintf("argus_vet execution error: %v", callErr),
-				),
-			}, nil
-		}
-
-		return &Response{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result:  result,
-		}, nil
+		return s.handleToolsCall(ctx, req)
 
 	case "logging/setLevel":
 		return &Response{
@@ -230,6 +187,47 @@ func (s *Server) processRequest(ctx context.Context, req *Request) (*Response, e
 			},
 		}, nil
 	}
+}
+
+func (s *Server) handleToolsCall(ctx context.Context, req *Request) (*Response, error) {
+	var params CallToolParams
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return &Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error: &RPCError{
+				Code:    CodeInvalidParams,
+				Message: fmt.Sprintf("invalid tools/call params: %v", err),
+			},
+		}, nil
+	}
+
+	if params.Name != "argus_vet" {
+		return &Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error: &RPCError{
+				Code:    CodeMethodNotFound,
+				Message: fmt.Sprintf("unknown tool: %s", params.Name),
+			},
+		}, nil
+	}
+
+	result, callErr := s.toolHandler.HandleVet(ctx, params.Arguments)
+	if callErr != nil {
+		return &Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: buildRuntimeErrorResult(
+				fmt.Sprintf("argus_vet execution error: %v", callErr),
+			),
+		}, nil
+	}
+	return &Response{
+		JSONRPC: "2.0",
+		ID:      req.ID,
+		Result:  result,
+	}, nil
 }
 
 func (s *Server) writeResponse(resp *Response) {

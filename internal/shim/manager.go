@@ -184,177 +184,45 @@ func ExtractTargets(tool string, args []string) (eco model.Ecosystem, targets []
 
 	switch tool {
 	case "npx", "bunx":
-		t := parseNPXEphemeralArgs(args)
-		if len(t) > 0 {
+		if t := parseNPXEphemeralArgs(args); len(t) > 0 {
 			return model.EcosystemNPM, t, true
 		}
 		return "", nil, false
-
 	case "npm", "pnpm", "yarn", "bun":
-		for i, arg := range args {
-			if strings.HasPrefix(arg, "-") {
-				continue
-			}
-			switch arg {
-			case "install", "i", "add", "ci", "clean-install", "install-clean":
-				return model.EcosystemNPM, parseInstallArgs(args[i+1:]), true
-			case "dlx", "exec", "x", "create":
-				t := parseNPXEphemeralArgs(args[i+1:])
-				if arg == "create" && len(t) > 0 && !strings.HasPrefix(t[0], "create-") && !strings.Contains(t[0], "/create-") {
-					if strings.HasPrefix(t[0], "@") && !strings.Contains(t[0], "/") {
-						t[0] = t[0] + "/create"
-					} else if !strings.HasPrefix(t[0], "@") {
-						name, ver := SplitNPMSpec(t[0])
-						if ver != "" {
-							t[0] = "create-" + name + "@" + ver
-						} else {
-							t[0] = "create-" + name
-						}
-					}
-				}
-				if len(t) > 0 {
-					return model.EcosystemNPM, t, true
-				}
-				return "", nil, false
-			default:
-				return "", nil, false
-			}
-		}
-
+		return extractNPMToolTargets(args)
 	case "pip", "pip3":
-		for i, arg := range args {
-			if arg == "install" {
-				return model.EcosystemPyPI, parseInstallArgs(args[i+1:]), true
-			}
-		}
-
+		return extractSubcommandInstallTargets(model.EcosystemPyPI, args, "install")
 	case "pipx":
-		for i, arg := range args {
-			if strings.HasPrefix(arg, "-") {
-				continue
-			}
-			if arg == "run" || arg == "install" {
-				t := parsePipxArgs(args[i+1:])
-				if len(t) > 0 {
-					return model.EcosystemPyPI, t, true
-				}
-			}
-			return "", nil, false
-		}
-
+		return extractPipxTargets(args)
 	case "uvx":
-		t := parseUVXArgs(args)
-		if len(t) > 0 {
+		if t := parseUVXArgs(args); len(t) > 0 {
 			return model.EcosystemPyPI, t, true
 		}
 		return "", nil, false
-
 	case "uv":
-		for i, arg := range args {
-			if strings.HasPrefix(arg, "-") {
-				continue
-			}
-			switch arg {
-			case "add":
-				return model.EcosystemPyPI, parseInstallArgs(args[i+1:]), true
-			case "sync":
-				return model.EcosystemPyPI, nil, true
-			case "pip":
-				if i+1 < len(args) && (args[i+1] == "install" || args[i+1] == "sync") {
-					return model.EcosystemPyPI, parseInstallArgs(args[i+2:]), true
-				}
-				return "", nil, false
-			case "tool":
-				if i+1 < len(args) && (args[i+1] == "run" || args[i+1] == "install") {
-					t := parseUVXArgs(args[i+2:])
-					if len(t) > 0 {
-						return model.EcosystemPyPI, t, true
-					}
-				}
-				return "", nil, false
-			case "run":
-				t := parseUVRunWithOnly(args[i+1:])
-				if len(t) > 0 {
-					return model.EcosystemPyPI, t, true
-				}
-				return "", nil, false
-			default:
-				return "", nil, false
-			}
-		}
-
+		return extractUVTargets(args)
 	case "cargo":
-		for i, arg := range args {
-			if strings.HasPrefix(arg, "-") {
-				continue
-			}
-			if arg == "add" || arg == "install" {
-				return model.EcosystemCargo, parseCargoInstallArgs(args[i+1:]), true
-			}
-			return "", nil, false
-		}
-
+		return extractCargoTargets(args)
 	case "go":
-		for i, arg := range args {
-			if strings.HasPrefix(arg, "-") {
-				continue
-			}
-			switch arg {
-			case "get":
-				return model.EcosystemGo, parseInstallArgs(args[i+1:]), true
-			case "install", "run":
-				t := parseGoRunOrInstallArgs(args[i+1:])
-				if len(t) > 0 {
-					return model.EcosystemGo, t, true
-				}
-				return "", nil, false
-			default:
-				return "", nil, false
-			}
-		}
-
+		return extractGoTargets(args)
 	case "gem":
-		for i, arg := range args {
-			if arg == "install" || arg == "i" {
-				return model.EcosystemRubyGems, parseInstallArgs(args[i+1:]), true
-			}
-		}
-
+		return extractSubcommandInstallTargets(model.EcosystemRubyGems, args, "install", "i")
 	case "bundle":
-		for i, arg := range args {
-			if arg == "add" {
-				return model.EcosystemRubyGems, parseInstallArgs(args[i+1:]), true
-			}
-		}
-
+		return extractSubcommandInstallTargets(model.EcosystemRubyGems, args, "add")
 	case "composer":
-		for i, arg := range args {
-			if arg == "require" || arg == "install" {
-				return model.EcosystemPackagist, parseInstallArgs(args[i+1:]), true
-			}
-		}
-
+		return extractSubcommandInstallTargets(model.EcosystemPackagist, args, "require", "install")
 	case "dotnet":
 		for i, arg := range args {
 			if arg == "add" && i+1 < len(args) && (args[i+1] == "package" || args[i+1] == "pkg") {
 				return model.EcosystemNuGet, parseInstallArgs(args[i+2:]), true
 			}
 		}
-
 	case "nuget":
-		for i, arg := range args {
-			if arg == "install" || arg == "add" {
-				return model.EcosystemNuGet, parseInstallArgs(args[i+1:]), true
-			}
-		}
-
+		return extractSubcommandInstallTargets(model.EcosystemNuGet, args, "install", "add")
 	case "swift":
 		for i, arg := range args {
-			if arg == "package" && i+1 < len(args) {
-				sub := args[i+1]
-				if sub == "add-dependency" || sub == "add" {
-					return model.EcosystemSwift, parseInstallArgs(args[i+2:]), true
-				}
+			if arg == "package" && i+1 < len(args) && (args[i+1] == "add-dependency" || args[i+1] == "add") {
+				return model.EcosystemSwift, parseInstallArgs(args[i+2:]), true
 			}
 		}
 	}
@@ -362,412 +230,132 @@ func ExtractTargets(tool string, args []string) (eco model.Ecosystem, targets []
 	return "", nil, false
 }
 
-func parseNPXEphemeralArgs(args []string) []string {
-	var pkgFlags []string
-	var firstPositional string
-	skipNext := false
-	valueFlags := map[string]bool{
-		"--registry":   true,
-		"--cache":      true,
-		"--userconfig": true,
-		"--prefix":     true,
-		"-c":           true,
-		"--call":       true,
-		"--shell":      true,
+func extractSubcommandInstallTargets(eco model.Ecosystem, args []string, subcmds ...string) (model.Ecosystem, []string, bool) {
+	for i, arg := range args {
+		for _, sub := range subcmds {
+			if arg == sub {
+				return eco, parseInstallArgs(args[i+1:]), true
+			}
+		}
 	}
+	return "", nil, false
+}
 
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if skipNext {
-			skipNext = false
+func extractNPMToolTargets(args []string) (model.Ecosystem, []string, bool) {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if a == "--" {
-			if len(pkgFlags) == 0 && firstPositional == "" && i+1 < len(args) {
-				cand := strings.TrimSpace(args[i+1])
-				if cand != "" && !strings.HasPrefix(cand, "-") {
-					firstPositional = cand
+		switch arg {
+		case "install", "i", "add", "ci", "clean-install", "install-clean":
+			return model.EcosystemNPM, parseInstallArgs(args[i+1:]), true
+		case "dlx", "exec", "x", "create":
+			t := parseNPXEphemeralArgs(args[i+1:])
+			if arg == "create" && len(t) > 0 && !strings.HasPrefix(t[0], "create-") && !strings.Contains(t[0], "/create-") {
+				if strings.HasPrefix(t[0], "@") && !strings.Contains(t[0], "/") {
+					t[0] = t[0] + "/create"
+				} else if !strings.HasPrefix(t[0], "@") {
+					name, ver := SplitNPMSpec(t[0])
+					if ver != "" {
+						t[0] = "create-" + name + "@" + ver
+					} else {
+						t[0] = "create-" + name
+					}
 				}
 			}
-			break
-		}
-		if a == "-h" || a == "--help" || a == "-v" || a == "--version" {
-			if len(pkgFlags) == 0 && firstPositional == "" {
-				return nil
+			if len(t) > 0 {
+				return model.EcosystemNPM, t, true
 			}
-			continue
-		}
-		if a == "-p" || a == "--package" {
-			if i+1 < len(args) {
-				pkgFlags = append(pkgFlags, strings.TrimSpace(args[i+1]))
-				skipNext = true
-			}
-			continue
-		}
-		if strings.HasPrefix(a, "--package=") {
-			pkgFlags = append(pkgFlags, strings.TrimSpace(strings.TrimPrefix(a, "--package=")))
-			continue
-		}
-		if strings.HasPrefix(a, "-p=") {
-			pkgFlags = append(pkgFlags, strings.TrimSpace(strings.TrimPrefix(a, "-p=")))
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			if valueFlags[strings.ToLower(a)] {
-				skipNext = true
-			}
-			continue
-		}
-		if firstPositional == "" {
-			firstPositional = strings.TrimSpace(a)
-			// Positional args after the package name are arguments to the executed package itself.
-			if len(pkgFlags) == 0 {
-				break
-			}
+			return "", nil, false
+		default:
+			return "", nil, false
 		}
 	}
-
-	if len(pkgFlags) > 0 {
-		return pkgFlags
-	}
-	if firstPositional != "" {
-		return []string{firstPositional}
-	}
-	return nil
+	return "", nil, false
 }
 
-func parseUVXArgs(args []string) []string {
-	var fromPkg string
-	var withPkgs []string
-	var firstPositional string
-	skipNext := false
-	valueFlags := map[string]bool{
-		"--python":          true,
-		"-p":                true,
-		"--index":           true,
-		"--index-url":       true,
-		"-i":                true,
-		"--default-index":   true,
-		"--extra-index-url": true,
-		"--find-links":      true,
-		"-f":                true,
-	}
-
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if skipNext {
-			skipNext = false
+func extractPipxTargets(args []string) (model.Ecosystem, []string, bool) {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if a == "--" {
-			if fromPkg == "" && firstPositional == "" && i+1 < len(args) {
-				firstPositional = strings.TrimSpace(args[i+1])
+		if arg == "run" || arg == "install" {
+			if t := parsePipxArgs(args[i+1:]); len(t) > 0 {
+				return model.EcosystemPyPI, t, true
 			}
-			break
 		}
-		if a == "-h" || a == "--help" || a == "-V" || a == "--version" {
-			if fromPkg == "" && firstPositional == "" && len(withPkgs) == 0 {
-				return nil
-			}
-			continue
-		}
-		if a == "--from" && i+1 < len(args) {
-			fromPkg = strings.TrimSpace(args[i+1])
-			skipNext = true
-			continue
-		}
-		if strings.HasPrefix(a, "--from=") {
-			fromPkg = strings.TrimSpace(strings.TrimPrefix(a, "--from="))
-			continue
-		}
-		if (a == "--with" || a == "-w") && i+1 < len(args) {
-			withPkgs = append(withPkgs, strings.Split(args[i+1], ",")...)
-			skipNext = true
-			continue
-		}
-		if strings.HasPrefix(a, "--with=") {
-			withPkgs = append(withPkgs, strings.Split(strings.TrimPrefix(a, "--with="), ",")...)
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			if valueFlags[strings.ToLower(a)] {
-				skipNext = true
-			}
-			continue
-		}
-		if firstPositional == "" {
-			firstPositional = strings.TrimSpace(a)
-			break
-		}
+		return "", nil, false
 	}
-
-	var out []string
-	if fromPkg != "" {
-		out = append(out, fromPkg)
-	} else if firstPositional != "" {
-		out = append(out, firstPositional)
-	}
-	for _, w := range withPkgs {
-		if trimmed := strings.TrimSpace(w); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
+	return "", nil, false
 }
 
-func parseUVRunWithOnly(args []string) []string {
-	var withPkgs []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			break
+func extractUVTargets(args []string) (model.Ecosystem, []string, bool) {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
 		}
-		if (a == "--with" || a == "-w") && i+1 < len(args) {
-			for _, w := range strings.Split(args[i+1], ",") {
-				if trimmed := strings.TrimSpace(w); trimmed != "" {
-					withPkgs = append(withPkgs, trimmed)
+		switch arg {
+		case "add":
+			return model.EcosystemPyPI, parseInstallArgs(args[i+1:]), true
+		case "sync":
+			return model.EcosystemPyPI, nil, true
+		case "pip":
+			if i+1 < len(args) && (args[i+1] == "install" || args[i+1] == "sync") {
+				return model.EcosystemPyPI, parseInstallArgs(args[i+2:]), true
+			}
+			return "", nil, false
+		case "tool":
+			if i+1 < len(args) && (args[i+1] == "run" || args[i+1] == "install") {
+				if t := parseUVXArgs(args[i+2:]); len(t) > 0 {
+					return model.EcosystemPyPI, t, true
 				}
 			}
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, "--with=") {
-			for _, w := range strings.Split(strings.TrimPrefix(a, "--with="), ",") {
-				if trimmed := strings.TrimSpace(w); trimmed != "" {
-					withPkgs = append(withPkgs, trimmed)
-				}
+			return "", nil, false
+		case "run":
+			if t := parseUVRunWithOnly(args[i+1:]); len(t) > 0 {
+				return model.EcosystemPyPI, t, true
 			}
+			return "", nil, false
+		default:
+			return "", nil, false
 		}
 	}
-	return withPkgs
+	return "", nil, false
 }
 
-func parsePipxArgs(args []string) []string {
-	var specPkg string
-	var firstPositional string
-	skipNext := false
-	valueFlags := map[string]bool{
-		"--python":     true,
-		"--index-url":  true,
-		"-i":           true,
-		"--pip-args":   true,
-		"--suffix":     true,
-		"--executable": true,
-	}
-
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if skipNext {
-			skipNext = false
+func extractCargoTargets(args []string) (model.Ecosystem, []string, bool) {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if a == "--" {
-			break
+		if arg == "add" || arg == "install" {
+			return model.EcosystemCargo, parseCargoInstallArgs(args[i+1:]), true
 		}
-		if a == "-h" || a == "--help" || a == "--version" {
-			return nil
-		}
-		if a == "--spec" && i+1 < len(args) {
-			specPkg = strings.TrimSpace(args[i+1])
-			skipNext = true
-			continue
-		}
-		if strings.HasPrefix(a, "--spec=") {
-			specPkg = strings.TrimSpace(strings.TrimPrefix(a, "--spec="))
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			if valueFlags[strings.ToLower(a)] {
-				skipNext = true
-			}
-			continue
-		}
-		if firstPositional == "" {
-			firstPositional = strings.TrimSpace(a)
-			break
-		}
+		return "", nil, false
 	}
-	if specPkg != "" {
-		return []string{specPkg}
-	}
-	if firstPositional != "" {
-		return []string{firstPositional}
-	}
-	return nil
+	return "", nil, false
 }
 
-func parseGoRunOrInstallArgs(args []string) []string {
-	skipNext := false
-	valueFlags := map[string]bool{
-		"-c":         true,
-		"-mod":       true,
-		"-modfile":   true,
-		"-tags":      true,
-		"-ldflags":   true,
-		"-gcflags":   true,
-		"-asmflags":  true,
-		"-buildmode": true,
-		"-exec":      true,
-		"-overlay":   true,
-		"-p":         true,
-		"-pkgdir":    true,
-	}
-
-	for _, a := range args {
-		if skipNext {
-			skipNext = false
+func extractGoTargets(args []string) (model.Ecosystem, []string, bool) {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if a == "--" {
-			break
-		}
-		if strings.HasPrefix(a, "-") {
-			if !strings.Contains(a, "=") && valueFlags[strings.ToLower(a)] {
-				skipNext = true
+		switch arg {
+		case "get":
+			return model.EcosystemGo, parseInstallArgs(args[i+1:]), true
+		case "install", "run":
+			if t := parseGoRunOrInstallArgs(args[i+1:]); len(t) > 0 {
+				return model.EcosystemGo, t, true
 			}
-			continue
+			return "", nil, false
+		default:
+			return "", nil, false
 		}
-		cand := strings.TrimSpace(a)
-		if cand == "" {
-			continue
-		}
-		// Local source files / relative package patterns are not external module fetches
-		if cand == "." || cand == "..." || strings.HasPrefix(cand, "./") || strings.HasPrefix(cand, "../") ||
-			strings.HasPrefix(cand, "/") || strings.HasSuffix(cand, ".go") {
-			return nil
-		}
-		firstSeg := cand
-		if slashIdx := strings.IndexByte(cand, '/'); slashIdx != -1 {
-			firstSeg = cand[:slashIdx]
-		}
-		if strings.Contains(cand, "@") || strings.Contains(firstSeg, ".") {
-			return []string{cand}
-		}
-		return nil
 	}
-	return nil
+	return "", nil, false
 }
 
-func parseCargoInstallArgs(args []string) []string {
-	var targets []string
-	skipNext := false
-	valueFlags := map[string]bool{
-		"-f":         true,
-		"--features": true,
-		"--version":  true,
-		"--branch":   true,
-		"--tag":      true,
-		"--rev":      true,
-		"--target":   true,
-		"--root":     true,
-		"--bin":      true,
-		"--example":  true,
-		"--index":    true,
-		"--registry": true,
-	}
-
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		// Capture --git and --path targets so ParseAndValidatePackageSpec rejects unverified VCS/local sources!
-		if (a == "--git" || a == "--path") && i+1 < len(args) {
-			val := strings.TrimSpace(args[i+1])
-			if a == "--git" && !strings.Contains(val, "://") {
-				val = "git+" + val
-			} else if a == "--path" && !strings.HasPrefix(val, "/") && !strings.HasPrefix(val, "./") && !strings.HasPrefix(val, "../") {
-				val = "./" + val
-			}
-			targets = append(targets, val)
-			skipNext = true
-			continue
-		}
-		if strings.HasPrefix(a, "--git=") {
-			targets = append(targets, strings.TrimSpace(strings.TrimPrefix(a, "--git=")))
-			continue
-		}
-		if strings.HasPrefix(a, "--path=") {
-			val := strings.TrimSpace(strings.TrimPrefix(a, "--path="))
-			if !strings.HasPrefix(val, "/") && !strings.HasPrefix(val, "./") && !strings.HasPrefix(val, "../") {
-				val = "./" + val
-			}
-			targets = append(targets, val)
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			if !strings.Contains(a, "=") && valueFlags[strings.ToLower(a)] {
-				skipNext = true
-			}
-			continue
-		}
-		if clean := strings.TrimSpace(a); clean != "" {
-			targets = append(targets, clean)
-		}
-	}
-	return targets
-}
-
-func parseInstallArgs(args []string) []string {
-	var targets []string
-	skipNext := false
-
-	flagsWithValues := map[string]bool{
-		"-r":                true,
-		"--requirement":     true,
-		"-c":                true,
-		"--constraint":      true,
-		"-f":                true,
-		"--find-links":      true,
-		"-F":                true,
-		"--features":        true,
-		"--version":         true,
-		"--git":             true,
-		"--branch":          true,
-		"--tag":             true,
-		"--rev":             true,
-		"--path":            true,
-		"--target":          true,
-		"-t":                true,
-		"--prefix":          true,
-		"-i":                true,
-		"--index":           true,
-		"--index-url":       true,
-		"--default-index":   true,
-		"--extra-index-url": true,
-		"--trusted-host":    true,
-		"--registry":        true,
-		"-s":                true,
-		"-source":           true,
-		"--source":          true,
-		"--exact":           true,
-		"--from":            true,
-	}
-
-	for _, a := range args {
-		if skipNext {
-			skipNext = false
-			continue
-		}
-
-		if strings.HasPrefix(a, "-") {
-			if !strings.Contains(a, "=") && flagsWithValues[strings.ToLower(a)] {
-				skipNext = true
-			}
-			continue
-		}
-
-		clean := strings.TrimSpace(a)
-		if clean != "" {
-			targets = append(targets, clean)
-		}
-	}
-
-	return targets
-}
-
-// FindRealBinary searches $PATH for the underlying real binary, skipping shimDir.
 func FindRealBinary(tool, shimDir string) (string, error) {
 	cleanShimDir := filepath.Clean(shimDir)
 	pathEnv := os.Getenv("PATH")

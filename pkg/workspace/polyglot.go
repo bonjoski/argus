@@ -119,58 +119,7 @@ func scanPolyglotAssets(ctx context.Context, root *os.Root, maxAssetBytes int64,
 			return fs.SkipAll
 		}
 
-		ext, watched := hasWatchedAssetExt(d.Name())
-		if !watched {
-			return nil
-		}
-
-		// Fail closed on symlinked asset files (O_NOFOLLOW)
-		if d.Type()&os.ModeSymlink != 0 {
-			findings = append(findings, Finding{
-				RuleID:     "POLIN_SYMLINK_ESCAPE",
-				Severity:   SeverityCritical,
-				RelPath:    sanitizeText(rel),
-				Summary:    sanitizeText(fmt.Sprintf("Symlinked binary asset %s rejected under O_NOFOLLOW workspace confinement", rel)),
-				FixForward: "argus vet-workspace --json .",
-			})
-			return nil
-		}
-
-		// Reject non-regular files (FIFOs/named pipes/sockets/devices) BEFORE root.Open (MEDIUM-7 DoS)
-		if !d.Type().IsRegular() {
-			findings = append(findings, Finding{
-				RuleID:     "POLIN_NON_REGULAR_ASSET",
-				Severity:   SeverityCritical,
-				RelPath:    sanitizeText(rel),
-				Summary:    sanitizeText(fmt.Sprintf("Non-regular special file (FIFO/device/socket) masquerading as %s asset %s rejected", ext, rel)),
-				FixForward: "argus vet-workspace --json .",
-			})
-			return nil
-		}
-
-		data, err := readBoundedAsset(root, rel, maxAssetBytes)
-		if err != nil {
-			if errors.Is(err, errAssetTooLarge) {
-				findings = append(findings, Finding{
-					RuleID:     "POLIN_ASSET_LIMIT_EXCEEDED",
-					Severity:   SeverityHigh,
-					RelPath:    sanitizeText(rel),
-					Summary:    sanitizeText(fmt.Sprintf("Binary asset %s exceeds max scan bound (%d bytes); failing closed", rel, maxAssetBytes)),
-					FixForward: "argus vet-workspace --json .",
-				})
-				return nil
-			}
-			findings = append(findings, Finding{
-				RuleID:     "POLIN_WORKSPACE_UNREADABLE",
-				Severity:   SeverityHigh,
-				RelPath:    sanitizeText(rel),
-				Summary:    sanitizeText(fmt.Sprintf("Failed to read binary asset %s (fail-closed): %v", rel, err)),
-				FixForward: "argus vet-workspace --json .",
-			})
-			return nil
-		}
-
-		if finding := inspectBinaryAsset(rel, ext, data); finding != nil {
+		if finding := inspectPolyglotEntry(root, rel, d, maxAssetBytes); finding != nil {
 			findings = append(findings, *finding)
 		}
 		return nil
@@ -179,6 +128,51 @@ func scanPolyglotAssets(ctx context.Context, root *os.Root, maxAssetBytes int64,
 		return findings, err
 	}
 	return findings, nil
+}
+
+func inspectPolyglotEntry(root *os.Root, rel string, d fs.DirEntry, maxAssetBytes int64) *Finding {
+	ext, watched := hasWatchedAssetExt(d.Name())
+	if !watched {
+		return nil
+	}
+	if d.Type()&os.ModeSymlink != 0 {
+		return &Finding{
+			RuleID:     "POLIN_SYMLINK_ESCAPE",
+			Severity:   SeverityCritical,
+			RelPath:    sanitizeText(rel),
+			Summary:    sanitizeText(fmt.Sprintf("Symlinked binary asset %s rejected under O_NOFOLLOW workspace confinement", rel)),
+			FixForward: "argus vet-workspace --json .",
+		}
+	}
+	if !d.Type().IsRegular() {
+		return &Finding{
+			RuleID:     "POLIN_NON_REGULAR_ASSET",
+			Severity:   SeverityCritical,
+			RelPath:    sanitizeText(rel),
+			Summary:    sanitizeText(fmt.Sprintf("Non-regular special file (FIFO/device/socket) masquerading as %s asset %s rejected", ext, rel)),
+			FixForward: "argus vet-workspace --json .",
+		}
+	}
+	data, err := readBoundedAsset(root, rel, maxAssetBytes)
+	if err != nil {
+		if errors.Is(err, errAssetTooLarge) {
+			return &Finding{
+				RuleID:     "POLIN_ASSET_LIMIT_EXCEEDED",
+				Severity:   SeverityHigh,
+				RelPath:    sanitizeText(rel),
+				Summary:    sanitizeText(fmt.Sprintf("Binary asset %s exceeds max scan bound (%d bytes); failing closed", rel, maxAssetBytes)),
+				FixForward: "argus vet-workspace --json .",
+			}
+		}
+		return &Finding{
+			RuleID:     "POLIN_WORKSPACE_UNREADABLE",
+			Severity:   SeverityHigh,
+			RelPath:    sanitizeText(rel),
+			Summary:    sanitizeText(fmt.Sprintf("Failed to read binary asset %s (fail-closed): %v", rel, err)),
+			FixForward: "argus vet-workspace --json .",
+		}
+	}
+	return inspectBinaryAsset(rel, ext, data)
 }
 
 var errAssetTooLarge = errors.New("asset size exceeds scan bound")

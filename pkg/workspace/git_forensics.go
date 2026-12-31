@@ -166,35 +166,21 @@ func validateConfinedGitDir(workspaceRoot string) (exists bool, escapeFinding *F
 
 	// Regular .git file (git worktree or submodule gitdir pointer):
 	// bounded read + symlink resolution + reciprocal worktree/submodule back-pointer verification.
+	return true, validateGitDirPointerFile(workspaceRoot, gitMetaPath)
+}
+
+func validateGitDirPointerFile(workspaceRoot, gitMetaPath string) *Finding {
 	raw, rErr := readBoundedRegularFile(gitMetaPath, maxGitPointerBytes)
 	if rErr != nil {
-		return true, &Finding{
-			RuleID:     "POLIN_SYMLINK_ESCAPE",
-			Severity:   SeverityCritical,
-			RelPath:    ".git",
-			Summary:    "Unreadable or oversized .git pointer file rejected fail-closed",
-			FixForward: "argus vet-workspace --json .",
-		}
+		return &Finding{RuleID: "POLIN_SYMLINK_ESCAPE", Severity: SeverityCritical, RelPath: ".git", Summary: "Unreadable or oversized .git pointer file rejected fail-closed", FixForward: "argus vet-workspace --json ."}
 	}
 	line := strings.TrimSpace(string(raw))
 	if !strings.HasPrefix(line, "gitdir:") {
-		return true, &Finding{
-			RuleID:     "POLIN_SYMLINK_ESCAPE",
-			Severity:   SeverityCritical,
-			RelPath:    ".git",
-			Summary:    "Malformed .git pointer file rejected fail-closed",
-			FixForward: "argus vet-workspace --json .",
-		}
+		return &Finding{RuleID: "POLIN_SYMLINK_ESCAPE", Severity: SeverityCritical, RelPath: ".git", Summary: "Malformed .git pointer file rejected fail-closed", FixForward: "argus vet-workspace --json ."}
 	}
 	target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
 	if target == "" {
-		return true, &Finding{
-			RuleID:     "POLIN_SYMLINK_ESCAPE",
-			Severity:   SeverityCritical,
-			RelPath:    ".git",
-			Summary:    "Empty .git gitdir pointer rejected fail-closed",
-			FixForward: "argus vet-workspace --json .",
-		}
+		return &Finding{RuleID: "POLIN_SYMLINK_ESCAPE", Severity: SeverityCritical, RelPath: ".git", Summary: "Empty .git gitdir pointer rejected fail-closed", FixForward: "argus vet-workspace --json ."}
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(workspaceRoot, target)
@@ -205,41 +191,19 @@ func validateConfinedGitDir(workspaceRoot string) (exists bool, escapeFinding *F
 	}
 	resolvedTarget, tgtErr := filepath.EvalSymlinks(target)
 	if tgtErr != nil {
-		return true, &Finding{
-			RuleID:     "POLIN_SYMLINK_ESCAPE",
-			Severity:   SeverityCritical,
-			RelPath:    ".git",
-			Summary:    "Workspace .git gitdir pointer target cannot be resolved fail-closed",
-			FixForward: "argus vet-workspace --json .",
-		}
+		return &Finding{RuleID: "POLIN_SYMLINK_ESCAPE", Severity: SeverityCritical, RelPath: ".git", Summary: "Workspace .git gitdir pointer target cannot be resolved fail-closed", FixForward: "argus vet-workspace --json ."}
 	}
 	tgtInfo, statErr := os.Stat(resolvedTarget)
 	if statErr != nil || !tgtInfo.IsDir() {
-		return true, &Finding{
-			RuleID:     "POLIN_SYMLINK_ESCAPE",
-			Severity:   SeverityCritical,
-			RelPath:    ".git",
-			Summary:    "Workspace .git gitdir pointer does not resolve to a directory (fail-closed)",
-			FixForward: "argus vet-workspace --json .",
-		}
+		return &Finding{RuleID: "POLIN_SYMLINK_ESCAPE", Severity: SeverityCritical, RelPath: ".git", Summary: "Workspace .git gitdir pointer does not resolve to a directory (fail-closed)", FixForward: "argus vet-workspace --json ."}
 	}
-
-	// Case 1: Resolved target stays inside workspace root (catches ./symlink_to_outside too)
 	if rel, relErr := filepath.Rel(resolvedWS, resolvedTarget); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return true, nil
+		return nil
 	}
-
-	// Case 2: Legitimate git worktree (<main>/.git/worktrees/<name>) with reciprocal gitdir back-pointer
-	if isReciprocalGitWorktree(resolvedTarget, filepath.Join(resolvedWS, ".git")) {
-		return true, nil
+	if isReciprocalGitWorktree(resolvedTarget, filepath.Join(resolvedWS, ".git")) || isReciprocalGitSubmodule(resolvedTarget, resolvedWS) {
+		return nil
 	}
-
-	// Case 3: Legitimate git submodule (<parent>/.git/modules/<name>) with reciprocal core.worktree back-pointer
-	if isReciprocalGitSubmodule(resolvedTarget, resolvedWS) {
-		return true, nil
-	}
-
-	return true, &Finding{
+	return &Finding{
 		RuleID:     "POLIN_SYMLINK_ESCAPE",
 		Severity:   SeverityCritical,
 		RelPath:    ".git",
@@ -368,8 +332,11 @@ func inspectGitForensics(ctx context.Context, workspaceRoot string) []Finding {
 		return nil
 	}
 
+	return inspectTipForensics(ctx, workspaceRoot, commits, sensitiveFiles)
+}
+
+func inspectTipForensics(ctx context.Context, workspaceRoot string, commits []gitCommitMeta, sensitiveFiles []string) []Finding {
 	var findings []Finding
-	// Only fork cat-file -p when HEAD actually modified sensitive IDE configs or binary assets
 	for i := range commits {
 		rawObj, _, cErr := runHardenedGit(ctx, workspaceRoot, "cat-file", "-p", commits[i].Hash)
 		if cErr != nil {
@@ -387,8 +354,6 @@ func inspectGitForensics(ctx context.Context, workspaceRoot string) []Finding {
 
 	head := commits[0]
 	sampleFile := sensitiveFiles[0]
-
-	// 1. Author vs Committer timestamp skew > 24h on tip modifying IDE configs or binary assets
 	skew := int64(math.Abs(float64(head.CommitterTS - head.AuthorTS)))
 	if skew > timestampSkewThresholdS {
 		findings = append(findings, Finding{
@@ -399,8 +364,6 @@ func inspectGitForensics(ctx context.Context, workspaceRoot string) []Finding {
 			FixForward: "git show --stat HEAD",
 		})
 	}
-
-	// 2. Signature drop: HEAD~1 carries a gpgsig header while HEAD is unsigned (works 100% offline with zero gpg exec)
 	if len(commits) >= 2 && commits[1].HasGPGSig && !head.HasGPGSig {
 		findings = append(findings, Finding{
 			RuleID:     "POLIN_GIT_SIG_DROP",
@@ -411,7 +374,6 @@ func inspectGitForensics(ctx context.Context, workspaceRoot string) []Finding {
 		})
 	}
 
-	// 3. Reflog forced update on tip modifying sensitive IDE configs or binary assets
 	if reflogOut, _, rErr := runHardenedGit(ctx, workspaceRoot, "reflog", "-n", "2", "--format=%gs"); rErr != nil {
 		if errors.Is(rErr, context.DeadlineExceeded) {
 			findings = append(findings, Finding{
@@ -437,7 +399,6 @@ func inspectGitForensics(ctx context.Context, workspaceRoot string) []Finding {
 			}
 		}
 	}
-
 	return findings
 }
 

@@ -270,69 +270,85 @@ func checkArgusCacheSQLite(fix bool, fixes *[]string) DoctorCheck {
 		return DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Failed to resolve cache path: %v", err)}
 	}
 
-	argusDir := filepath.Dir(dbPath)
-	var dirWarn string
-	if dfi, dErr := os.Lstat(argusDir); dErr == nil {
-		if dfi.Mode()&os.ModeSymlink != 0 || !dfi.IsDir() {
-			return DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Unsafe symlink or non-dir at %s", argusDir)}
-		}
-		if oErr := procident.VerifyFileOwnerAndNotSymlink(argusDir); oErr != nil {
-			return DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Unsafe ownership on %s: %v", argusDir, oErr)}
-		}
-		if runtime.GOOS != "windows" && dfi.Mode().Perm()&0o022 != 0 {
-			if fix && os.Chmod(argusDir, 0700) == nil {
-				*fixes = append(*fixes, fmt.Sprintf("chmod 0700 %s", argusDir))
-			} else {
-				return DoctorCheck{
-					ID:          "cache-sqlite",
-					Status:      "FAIL",
-					Detail:      fmt.Sprintf("State directory %s is group/world-writable (%04o)", argusDir, dfi.Mode().Perm()),
-					Remediation: "argus doctor --fix",
-				}
-			}
-		} else if runtime.GOOS != "windows" && dfi.Mode().Perm()&0o077 != 0 {
-			if fix && os.Chmod(argusDir, 0700) == nil {
-				*fixes = append(*fixes, fmt.Sprintf("chmod 0700 %s", argusDir))
-			} else {
-				dirWarn = fmt.Sprintf("state directory %s has loose mode %04o (expected 0700)", argusDir, dfi.Mode().Perm())
-			}
-		}
+	dirWarn, failCheck := checkCacheDirPermissions(filepath.Dir(dbPath), fix, fixes)
+	if failCheck != nil {
+		return *failCheck
 	}
 
-	sidecars := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
-	var walExists bool
-	var dbExists bool
-	var dbSize int64
-	var looseWarn string
-	for i, p := range sidecars {
+	dbExists, walExists, dbSize, looseWarn, failCheck := checkCacheSidecars(dbPath, fix, fixes)
+	if failCheck != nil {
+		return *failCheck
+	}
+	if !dbExists {
+		if dirWarn != "" {
+			return DoctorCheck{ID: "cache-sqlite", Status: "WARN", Detail: dirWarn, Remediation: "argus doctor --fix"}
+		}
+		return DoctorCheck{ID: "cache-sqlite", Status: "INFO", Detail: fmt.Sprintf("Reputation cache not initialized yet (%s)", dbPath)}
+	}
+	if dbSize == 0 {
+		return DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Corrupt 0-byte cache database at %s", dbPath), Remediation: fmt.Sprintf("rm -f %q", dbPath)}
+	}
+
+	if failCheck := checkCacheSQLiteIntegrity(dbPath, walExists, fix, fixes); failCheck != nil {
+		return *failCheck
+	}
+	if dirWarn != "" {
+		return DoctorCheck{ID: "cache-sqlite", Status: "WARN", Detail: dirWarn, Remediation: "argus doctor --fix"}
+	}
+	if looseWarn != "" {
+		return DoctorCheck{ID: "cache-sqlite", Status: "WARN", Detail: looseWarn, Remediation: "argus doctor --fix"}
+	}
+	return DoctorCheck{ID: "cache-sqlite", Status: "PASS", Detail: fmt.Sprintf("SQLite WAL cache intact (%s, %d bytes)", dbPath, dbSize)}
+}
+
+func checkCacheDirPermissions(argusDir string, fix bool, fixes *[]string) (string, *DoctorCheck) {
+	dfi, dErr := os.Lstat(argusDir)
+	if dErr != nil {
+		return "", nil
+	}
+	if dfi.Mode()&os.ModeSymlink != 0 || !dfi.IsDir() {
+		return "", &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Unsafe symlink or non-dir at %s", argusDir)}
+	}
+	if oErr := procident.VerifyFileOwnerAndNotSymlink(argusDir); oErr != nil {
+		return "", &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Unsafe ownership on %s: %v", argusDir, oErr)}
+	}
+	if runtime.GOOS != "windows" && dfi.Mode().Perm()&0o022 != 0 {
+		if fix && os.Chmod(argusDir, 0700) == nil { //nolint:gosec // G302: state directory requires 0700
+			*fixes = append(*fixes, fmt.Sprintf("chmod 0700 %s", argusDir))
+			return "", nil
+		}
+		return "", &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("State directory %s is group/world-writable (%04o)", argusDir, dfi.Mode().Perm()), Remediation: "argus doctor --fix"}
+	}
+	if runtime.GOOS != "windows" && dfi.Mode().Perm()&0o077 != 0 {
+		if fix && os.Chmod(argusDir, 0700) == nil { //nolint:gosec // G302: state directory requires 0700
+			*fixes = append(*fixes, fmt.Sprintf("chmod 0700 %s", argusDir))
+			return "", nil
+		}
+		return fmt.Sprintf("state directory %s has loose mode %04o (expected 0700)", argusDir, dfi.Mode().Perm()), nil
+	}
+	return "", nil
+}
+
+func checkCacheSidecars(dbPath string, fix bool, fixes *[]string) (dbExists, walExists bool, dbSize int64, looseWarn string, failCheck *DoctorCheck) {
+	for i, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
 		fi, lErr := os.Lstat(p)
 		if os.IsNotExist(lErr) {
 			continue
 		}
 		if lErr != nil {
-			return DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Cannot lstat %s: %v", p, lErr)}
+			return false, false, 0, "", &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Cannot lstat %s: %v", p, lErr)}
 		}
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			return DoctorCheck{
-				ID:          "cache-sqlite",
-				Status:      "FAIL",
-				Detail:      fmt.Sprintf("Refusing symlink or non-regular cache file %s", p),
-				Remediation: fmt.Sprintf("rm -f %q", p),
-			}
+			return false, false, 0, "", &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Refusing symlink or non-regular cache file %s", p), Remediation: fmt.Sprintf("rm -f %q", p)}
 		}
 		if oErr := procident.VerifyFileOwnerAndNotSymlink(p); oErr != nil {
-			return DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Unsafe ownership on %s: %v", p, oErr)}
+			return false, false, 0, "", &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Unsafe ownership on %s: %v", p, oErr)}
 		}
 		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {
 			if fix && os.Chmod(p, 0600) == nil {
 				*fixes = append(*fixes, fmt.Sprintf("chmod 0600 %s", p))
 			} else {
-				return DoctorCheck{
-					ID:          "cache-sqlite",
-					Status:      "FAIL",
-					Detail:      fmt.Sprintf("Cache file %s has group/world-writable mode %04o", p, fi.Mode().Perm()),
-					Remediation: "argus doctor --fix",
-				}
+				return false, false, 0, "", &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Cache file %s has group/world-writable mode %04o", p, fi.Mode().Perm()), Remediation: "argus doctor --fix"}
 			}
 		} else if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
 			if fix && os.Chmod(p, 0600) == nil {
@@ -348,32 +364,10 @@ func checkArgusCacheSQLite(fix bool, fixes *[]string) DoctorCheck {
 			walExists = true
 		}
 	}
+	return dbExists, walExists, dbSize, looseWarn, nil
+}
 
-	if !dbExists {
-		if dirWarn != "" {
-			return DoctorCheck{
-				ID:          "cache-sqlite",
-				Status:      "WARN",
-				Detail:      dirWarn,
-				Remediation: "argus doctor --fix",
-			}
-		}
-		return DoctorCheck{
-			ID:     "cache-sqlite",
-			Status: "INFO",
-			Detail: fmt.Sprintf("Reputation cache not initialized yet (%s)", dbPath),
-		}
-	}
-
-	if dbSize == 0 {
-		return DoctorCheck{
-			ID:          "cache-sqlite",
-			Status:      "FAIL",
-			Detail:      fmt.Sprintf("Corrupt 0-byte cache database at %s", dbPath),
-			Remediation: fmt.Sprintf("rm -f %q", dbPath),
-		}
-	}
-
+func checkCacheSQLiteIntegrity(dbPath string, walExists, fix bool, fixes *[]string) *DoctorCheck {
 	absDB, aErr := filepath.Abs(dbPath)
 	if aErr != nil {
 		absDB = dbPath
@@ -385,7 +379,7 @@ func checkArgusCacheSQLite(fix bool, fixes *[]string) DoctorCheck {
 	roURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absDB), RawQuery: rawQuery}).String()
 	db, oErr := sql.Open("sqlite", roURI)
 	if oErr != nil {
-		return DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Failed to open cache read-only: %v", oErr)}
+		return &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Failed to open cache read-only: %v", oErr)}
 	}
 
 	var quick string
@@ -394,7 +388,6 @@ func checkArgusCacheSQLite(fix bool, fixes *[]string) DoctorCheck {
 	_ = db.QueryRow("PRAGMA journal_mode").Scan(&journalMode)
 	_ = db.Close()
 	if !strings.EqualFold(journalMode, "wal") && !walExists {
-		// immutable=1 reports "delete"; persistent WAL format lives in SQLite header bytes 18-19.
 		if f, hErr := os.Open(dbPath); hErr == nil {
 			hdr := make([]byte, 20)
 			if n, _ := f.ReadAt(hdr, 0); n == 20 && hdr[18] == 2 && hdr[19] == 2 {
@@ -403,14 +396,8 @@ func checkArgusCacheSQLite(fix bool, fixes *[]string) DoctorCheck {
 			_ = f.Close()
 		}
 	}
-
 	if qErr != nil || !strings.EqualFold(quick, "ok") {
-		return DoctorCheck{
-			ID:          "cache-sqlite",
-			Status:      "FAIL",
-			Detail:      fmt.Sprintf("Cache SQLite integrity check failed (%s): %v", quick, qErr),
-			Remediation: fmt.Sprintf("rm -f %q*", dbPath),
-		}
+		return &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Cache SQLite integrity check failed (%s): %v", quick, qErr), Remediation: fmt.Sprintf("rm -f %q*", dbPath)}
 	}
 	if !strings.EqualFold(journalMode, "wal") {
 		if fix {
@@ -419,44 +406,14 @@ func checkArgusCacheSQLite(fix bool, fixes *[]string) DoctorCheck {
 				*fixes = append(*fixes, fmt.Sprintf("enabled WAL mode on %s", dbPath))
 				journalMode = "wal"
 			} else {
-				return DoctorCheck{
-					ID:          "cache-sqlite",
-					Status:      "FAIL",
-					Detail:      fmt.Sprintf("Failed to enable WAL mode on %s: %v", dbPath, sErr),
-					Remediation: fmt.Sprintf("Check write permissions on %s", dbPath),
-				}
+				return &DoctorCheck{ID: "cache-sqlite", Status: "FAIL", Detail: fmt.Sprintf("Failed to enable WAL mode on %s: %v", dbPath, sErr), Remediation: fmt.Sprintf("Check write permissions on %s", dbPath)}
 			}
 		}
 		if !strings.EqualFold(journalMode, "wal") {
-			return DoctorCheck{
-				ID:          "cache-sqlite",
-				Status:      "WARN",
-				Detail:      fmt.Sprintf("Cache running in journal_mode=%s (expected WAL)", journalMode),
-				Remediation: "argus doctor --fix",
-			}
+			return &DoctorCheck{ID: "cache-sqlite", Status: "WARN", Detail: fmt.Sprintf("Cache running in journal_mode=%s (expected WAL)", journalMode), Remediation: "argus doctor --fix"}
 		}
 	}
-	if dirWarn != "" {
-		return DoctorCheck{
-			ID:          "cache-sqlite",
-			Status:      "WARN",
-			Detail:      dirWarn,
-			Remediation: "argus doctor --fix",
-		}
-	}
-	if looseWarn != "" {
-		return DoctorCheck{
-			ID:          "cache-sqlite",
-			Status:      "WARN",
-			Detail:      looseWarn,
-			Remediation: "argus doctor --fix",
-		}
-	}
-	return DoctorCheck{
-		ID:     "cache-sqlite",
-		Status: "PASS",
-		Detail: fmt.Sprintf("SQLite WAL cache intact (%s, %d bytes)", dbPath, dbSize),
-	}
+	return nil
 }
 
 func checkArgusPolicyConfig() DoctorCheck {

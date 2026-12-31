@@ -121,55 +121,73 @@ func (a *NuGetAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 		return nil, "", fmt.Errorf("failed to parse nuget registration index: %w", err)
 	}
 
+	allLeaves, err := a.collectNuGetLeaves(ctx, &index)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(allLeaves) == 0 {
+		return nil, "", fmt.Errorf("no versions found for package %q on nuget", pkgName)
+	}
+
+	prov, err := buildNuGetProvenance(pkgName, version, allLeaves)
+	if err != nil {
+		return nil, "", err
+	}
+	return prov, etag, nil
+}
+
+func (a *NuGetAdapter) collectNuGetLeaves(ctx context.Context, index *nugetRegistrationIndex) ([]nugetRegistrationLeafItem, error) {
 	const maxNuGetPages = 20
 	fetchedPages := 0
 	var allLeaves []nugetRegistrationLeafItem
 	for _, page := range index.Items {
 		if len(page.Items) > 0 {
 			allLeaves = append(allLeaves, page.Items...)
-		} else if page.ID != "" {
-			if fetchedPages >= maxNuGetPages {
-				break
-			}
-			fetchedPages++
-			// Page items are un-inlined; fetch individual page if needed
-			if err := func() error {
-				pageReq, err := http.NewRequestWithContext(ctx, "GET", page.ID, nil)
-				if err != nil {
-					return nil
-				}
-				pageReq.Header.Set("Accept", "application/json")
-				pageReq.Header.Set("User-Agent", "Argus/1.0")
-				pageResp, err := a.client.Do(pageReq)
-				if err != nil {
-					return nil
-				}
-				defer pageResp.Body.Close()
-				if pageResp.StatusCode != http.StatusOK {
-					return nil
-				}
-				pageBody, err := readBoundedResponse(pageResp.Body, 5*1024*1024)
-				if err != nil {
-					if errors.Is(err, ErrResponseTooLarge) {
-						return fmt.Errorf("failed to read nuget registration page: %w", err)
-					}
-					return nil
-				}
-				var fetchedPage nugetRegistrationPage
-				if err := json.Unmarshal(pageBody, &fetchedPage); err == nil {
-					allLeaves = append(allLeaves, fetchedPage.Items...)
-				}
-				return nil
-			}(); err != nil {
-				return nil, "", err
-			}
+			continue
 		}
+		if page.ID == "" || fetchedPages >= maxNuGetPages {
+			continue
+		}
+		fetchedPages++
+		items, err := a.fetchNuGetRegistrationPage(ctx, page.ID)
+		if err != nil {
+			return nil, err
+		}
+		allLeaves = append(allLeaves, items...)
 	}
+	return allLeaves, nil
+}
 
-	if len(allLeaves) == 0 {
-		return nil, "", fmt.Errorf("no versions found for package %q on nuget", pkgName)
+func (a *NuGetAdapter) fetchNuGetRegistrationPage(ctx context.Context, pageID string) ([]nugetRegistrationLeafItem, error) {
+	pageReq, err := http.NewRequestWithContext(ctx, "GET", pageID, nil)
+	if err != nil {
+		return nil, nil
 	}
+	pageReq.Header.Set("Accept", "application/json")
+	pageReq.Header.Set("User-Agent", "Argus/1.0")
+	pageResp, err := a.client.Do(pageReq)
+	if err != nil {
+		return nil, nil
+	}
+	defer func() { _ = pageResp.Body.Close() }()
+	if pageResp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	pageBody, err := readBoundedResponse(pageResp.Body, 5*1024*1024)
+	if err != nil {
+		if errors.Is(err, ErrResponseTooLarge) {
+			return nil, fmt.Errorf("failed to read nuget registration page: %w", err)
+		}
+		return nil, nil
+	}
+	var fetchedPage nugetRegistrationPage
+	if err := json.Unmarshal(pageBody, &fetchedPage); err != nil {
+		return nil, nil
+	}
+	return fetchedPage.Items, nil
+}
 
+func buildNuGetProvenance(pkgName, version string, allLeaves []nugetRegistrationLeafItem) (*model.PackageProvenance, error) {
 	targetVersion := version
 	var selectedEntry *nugetLeafCatalogEntry
 	var selectedLeaf *nugetRegistrationLeafItem
@@ -184,9 +202,7 @@ func (a *NuGetAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			}
 		}
 	}
-
 	if selectedEntry == nil {
-		// Pick last leaf (latest version)
 		for i := len(allLeaves) - 1; i >= 0; i-- {
 			if allLeaves[i].CatalogEntry != nil {
 				selectedEntry = allLeaves[i].CatalogEntry
@@ -196,33 +212,20 @@ func (a *NuGetAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 			}
 		}
 	}
-
 	if selectedEntry == nil {
-		return nil, "", fmt.Errorf("could not resolve version for package %q on nuget", pkgName)
+		return nil, fmt.Errorf("could not resolve version for package %q on nuget", pkgName)
 	}
 
 	prov := &model.PackageProvenance{
-		Name:            pkgName,
-		Ecosystem:       model.EcosystemNuGet,
-		ResolvedVersion: targetVersion,
-		TotalReleases:   len(allLeaves),
-		AuthorName:      selectedEntry.Authors,
+		Name: pkgName, Ecosystem: model.EcosystemNuGet, ResolvedVersion: targetVersion,
+		TotalReleases: len(allLeaves), AuthorName: selectedEntry.Authors,
+		IsScoped: strings.Contains(pkgName, "."), RepositoryURL: selectedEntry.ProjectURL,
 	}
-
-	if strings.Contains(pkgName, ".") {
-		prov.IsScoped = true
-	}
-
-	if selectedEntry.ProjectURL != "" {
-		prov.RepositoryURL = selectedEntry.ProjectURL
-	}
-
 	if selectedLeaf != nil && selectedLeaf.PackageContent != "" {
 		prov.TarballURL = selectedLeaf.PackageContent
 	} else if selectedEntry.PackageContent != "" {
 		prov.TarballURL = selectedEntry.PackageContent
 	}
-
 	if selectedEntry.PackageHash != "" {
 		algo := strings.ToLower(selectedEntry.PackageHashAlgorithm)
 		if algo == "" || algo == "sha512" {
@@ -232,32 +235,25 @@ func (a *NuGetAdapter) FetchProvenance(ctx context.Context, pkgName, version str
 		}
 	}
 
-	// Calculate release timeline
 	var earliestTime, latestTime time.Time
 	for _, leaf := range allLeaves {
-		if leaf.CatalogEntry != nil && leaf.CatalogEntry.Published != "" {
-			t, err := time.Parse(time.RFC3339, leaf.CatalogEntry.Published)
-			if err != nil {
-				// Try alternate ISO formats
-				t, err = time.Parse("2006-01-02T15:04:05.9999999Z", leaf.CatalogEntry.Published)
+		if leaf.CatalogEntry == nil || leaf.CatalogEntry.Published == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, leaf.CatalogEntry.Published)
+		if err != nil {
+			t, err = time.Parse("2006-01-02T15:04:05.9999999Z", leaf.CatalogEntry.Published)
+		}
+		if err == nil && t.Year() > 1900 {
+			if earliestTime.IsZero() || t.Before(earliestTime) {
+				earliestTime = t
 			}
-			if err == nil {
-				// NuGet uses 1900-01-01 for unlisted packages
-				if t.Year() <= 1900 {
-					continue
-				}
-				if earliestTime.IsZero() || t.Before(earliestTime) {
-					earliestTime = t
-				}
-				if latestTime.IsZero() || t.After(latestTime) {
-					latestTime = t
-				}
+			if latestTime.IsZero() || t.After(latestTime) {
+				latestTime = t
 			}
 		}
 	}
-
 	prov.FirstReleaseDate = earliestTime
 	prov.LatestReleaseDate = latestTime
-
-	return prov, etag, nil
+	return prov, nil
 }
