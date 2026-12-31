@@ -62,10 +62,9 @@ func StartBackgroundDaemon(execPath, socketPath, pidPath, logPath string) error 
 	defer logFile.Close()
 
 	// Detached background daemon must outlive the launcher call; bounded readiness poll reaps timed-out startups below.
-	cmd := exec.Command(execPath, "daemon", "run", "--socket", socketPath, "--pid-file", pidPath)
+	cmd := buildBackgroundDaemonCmd(context.Background(), execPath, socketPath, pidPath)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.SysProcAttr = sysProcAttrBackground()
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start background daemon process: %w", err)
@@ -84,7 +83,7 @@ func StartBackgroundDaemon(execPath, socketPath, pidPath, logPath string) error 
 	}
 
 	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
+		_ = terminateBackgroundProcess(cmd.Process, syscall.SIGKILL)
 		_, _ = cmd.Process.Wait()
 	}
 
@@ -131,4 +130,15 @@ func StopDaemon(socketPath, pidPath string) error {
 		// Best-effort cleanup
 	}
 	return nil
+}
+
+func buildBackgroundDaemonCmd(ctx context.Context, execPath, socketPath, pidPath string) *exec.Cmd {
+	// #nosec G204,G702 -- execPath is self-executable or caller-resolved argus binary; args are fixed flags
+	cmd := exec.CommandContext(ctx, execPath, "daemon", "run", "--socket", socketPath, "--pid-file", pidPath)
+	cmd.SysProcAttr = sysProcAttrBackground()
+	cmd.Cancel = func() error {
+		return terminateBackgroundProcess(cmd.Process, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
 }

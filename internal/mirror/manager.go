@@ -77,10 +77,9 @@ func StartBackgroundMirror(execPath string, port int, upstreamNPM, upstreamPyPI 
 	}
 
 	// Detached background mirror must outlive the launcher call; bounded readiness poll reaps timed-out startups below.
-	cmd := exec.Command(execPath, args...)
+	cmd := buildBackgroundMirrorCmd(context.Background(), execPath, args)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.SysProcAttr = sysProcAttrBackground()
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start background mirror process: %w", err)
@@ -104,7 +103,7 @@ func StartBackgroundMirror(execPath string, port int, upstreamNPM, upstreamPyPI 
 	}
 
 	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
+		_ = terminateBackgroundProcess(cmd.Process, syscall.SIGKILL)
 		_, _ = cmd.Process.Wait()
 	}
 
@@ -185,4 +184,15 @@ func GetMirrorStatus(pidPath string, port int) (*ServerStats, error) {
 	}
 
 	return &stats, nil
+}
+
+func buildBackgroundMirrorCmd(ctx context.Context, execPath string, args []string) *exec.Cmd {
+	// #nosec G204,G702 -- execPath is executed directly via argv slice (no shell interpolation)
+	cmd := exec.CommandContext(ctx, execPath, args...)
+	cmd.SysProcAttr = sysProcAttrBackground()
+	cmd.Cancel = func() error {
+		return terminateBackgroundProcess(cmd.Process, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
 }
