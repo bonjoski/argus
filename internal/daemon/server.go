@@ -57,13 +57,17 @@ type Server struct {
 	cacheMisses        atomic.Int64
 	rejectedConns      atomic.Int64
 
-	shutdownOnce sync.Once
-	shutdownCh   chan struct{}
-	wg           sync.WaitGroup
+	shutdownOnce    sync.Once
+	shutdownCh      chan struct{}
+	lifecycleMu     sync.RWMutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	wg              sync.WaitGroup
 }
 
 // NewServer initializes a new resident daemon server.
 func NewServer(socketPath, pidPath string, vettingService *service.VettingService) *Server {
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	return &Server{
 		socketPath:         socketPath,
 		pidPath:            pidPath,
@@ -77,7 +81,19 @@ func NewServer(socketPath, pidPath string, vettingService *service.VettingServic
 		connSem:            semaphore.NewWeighted(DefaultMaxConns),
 		startTime:          time.Now(),
 		shutdownCh:         make(chan struct{}),
+		lifecycleCtx:       lifecycleCtx,
+		lifecycleCancel:    lifecycleCancel,
 	}
+}
+
+func (s *Server) baseCtx() context.Context {
+	s.lifecycleMu.RLock()
+	ctx := s.lifecycleCtx
+	s.lifecycleMu.RUnlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 // WithMaxConns overrides the maximum concurrent IPC connection cap prior to Start.
@@ -400,7 +416,7 @@ func (s *Server) processRequest(req Request) Response {
 			}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(s.baseCtx(), 12*time.Second)
 		defer cancel()
 
 		report, err := s.service.Vet(ctx, req.Ecosystem, req.Package, req.Version)
@@ -494,6 +510,12 @@ func (s *Server) Close() error {
 	var closeErr error
 	s.shutdownOnce.Do(func() {
 		close(s.shutdownCh)
+		s.lifecycleMu.RLock()
+		cancel := s.lifecycleCancel
+		s.lifecycleMu.RUnlock()
+		if cancel != nil {
+			cancel()
+		}
 		s.mu.Lock()
 		s.closed = true
 		ln := s.listener
