@@ -3,7 +3,7 @@ module bonjoski/argus
 go 1.27.5
 
 require (
-	github.com/bonjoski/kit v0.1.2
+	github.com/bonjoski/kit v0.1.3
 	github.com/bonjoski/kit/uds v0.1.0
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/mattn/go-isatty v0.0.24

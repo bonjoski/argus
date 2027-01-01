@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/bonjoski/kit/redact"
 )
 
 type GeminiProvider struct {
-	apiKey     string
+	apiKey     redact.Secret[string]
 	model      string
 	httpClient *http.Client
 	baseURL    string
@@ -23,7 +25,7 @@ func NewGeminiProvider(apiKey, model string) *GeminiProvider {
 		model = "gemini-2.0-flash"
 	}
 	return &GeminiProvider{
-		apiKey:     apiKey,
+		apiKey:     redact.NewSecret(apiKey),
 		model:      model,
 		httpClient: &http.Client{Timeout: 60 * time.Second},
 		baseURL:    "https://generativelanguage.googleapis.com/v1beta",
@@ -70,7 +72,7 @@ type geminiResponse struct {
 }
 
 func (g *GeminiProvider) Complete(ctx context.Context, req Request) (*Response, error) {
-	if g.apiKey == "" {
+	if g.apiKey.IsEmpty() {
 		return nil, fmt.Errorf("%w: GEMINI_API_KEY is not configured", ErrProviderFailed)
 	}
 	if len(req.Messages) == 0 {
@@ -109,7 +111,7 @@ func (g *GeminiProvider) Complete(ctx context.Context, req Request) (*Response, 
 		return nil, fmt.Errorf("gemini request creation failed: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-goog-api-key", g.apiKey)
+	httpReq.Header.Set("x-goog-api-key", g.apiKey.Reveal())
 
 	httpResp, err := g.httpClient.Do(httpReq)
 	if err != nil {

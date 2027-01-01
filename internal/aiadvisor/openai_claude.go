@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/bonjoski/kit/redact"
 )
 
 type OpenAIProvider struct {
-	apiKey     string
+	apiKey     redact.Secret[string]
 	model      string
 	baseURL    string
 	httpClient *http.Client
@@ -27,7 +29,7 @@ func NewOpenAIProvider(apiKey, model, baseURL string) *OpenAIProvider {
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 	return &OpenAIProvider{
-		apiKey:     apiKey,
+		apiKey:     redact.NewSecret(apiKey),
 		model:      model,
 		baseURL:    baseURL,
 		httpClient: &http.Client{Timeout: 60 * time.Second},
@@ -92,8 +94,8 @@ func (o *OpenAIProvider) Complete(ctx context.Context, req Request) (*Response, 
 		return nil, fmt.Errorf("openai request creation failed: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if o.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+o.apiKey)
+	if !o.apiKey.IsEmpty() {
+		httpReq.Header.Set("Authorization", "Bearer "+o.apiKey.Reveal())
 	}
 
 	httpResp, err := o.httpClient.Do(httpReq)
@@ -139,7 +141,7 @@ func (o *OpenAIProvider) Complete(ctx context.Context, req Request) (*Response, 
 // --- Anthropic Claude Provider ---
 
 type ClaudeProvider struct {
-	apiKey     string
+	apiKey     redact.Secret[string]
 	model      string
 	httpClient *http.Client
 	baseURL    string
@@ -150,7 +152,7 @@ func NewClaudeProvider(apiKey, model string) *ClaudeProvider {
 		model = "claude-3-5-sonnet-20241022"
 	}
 	return &ClaudeProvider{
-		apiKey:     apiKey,
+		apiKey:     redact.NewSecret(apiKey),
 		model:      model,
 		httpClient: &http.Client{Timeout: 60 * time.Second},
 		baseURL:    "https://api.anthropic.com/v1",
@@ -191,7 +193,7 @@ type claudeResponse struct {
 }
 
 func (c *ClaudeProvider) Complete(ctx context.Context, req Request) (*Response, error) {
-	if c.apiKey == "" {
+	if c.apiKey.IsEmpty() {
 		return nil, fmt.Errorf("%w: ANTHROPIC_API_KEY is not configured", ErrProviderFailed)
 	}
 	if len(req.Messages) == 0 {
@@ -229,7 +231,7 @@ func (c *ClaudeProvider) Complete(ctx context.Context, req Request) (*Response, 
 		return nil, fmt.Errorf("claude request creation failed: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", c.apiKey)
+	httpReq.Header.Set("x-api-key", c.apiKey.Reveal())
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
 	httpResp, err := c.httpClient.Do(httpReq)

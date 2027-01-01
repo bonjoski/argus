@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -25,6 +26,8 @@ var (
 	daemonSocketPath string
 	daemonPidPath    string
 	daemonRulesPath  string
+	daemonLogFormat  string
+	daemonLogLevel   string
 )
 
 func newDaemonCmd() *cobra.Command {
@@ -38,6 +41,8 @@ func newDaemonCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVar(&daemonSocketPath, "socket", defaultSock, "Unix domain socket path for daemon IPC")
 	cmd.PersistentFlags().StringVar(&daemonPidPath, "pid-file", defaultPid, "PID file path for daemon process")
 	cmd.PersistentFlags().StringVar(&daemonRulesPath, "rules", "", "Path to Quarry detection rules YAML directory or file")
+	cmd.PersistentFlags().StringVar(&daemonLogFormat, "log-format", "json", "Structured log format on stderr (json|text)")
+	cmd.PersistentFlags().StringVar(&daemonLogLevel, "log-level", "info", "Structured log level on stderr (debug|info|warn|error)")
 
 	cmd.AddCommand(newDaemonRunCmd())
 	cmd.AddCommand(newDaemonStartCmd())
@@ -53,6 +58,12 @@ func newDaemonRunCmd() *cobra.Command {
 		Use:   "run",
 		Short: "Run the Argus daemon in the foreground",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			logger, err := configureArgusLogger(daemonLogFormat, daemonLogLevel, os.Stderr, false)
+			if err != nil {
+				return err
+			}
+			slog.SetDefault(logger)
+
 			// Initialize resident SQLite Cache
 			var cacheStore cache.Store
 			dbPath, err := cache.DefaultCachePath()
@@ -74,9 +85,7 @@ func newDaemonRunCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			fmt.Println(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#00D26A")).Render("🚀 Starting Argus IPC Resident Daemon..."))
-			fmt.Printf("   Socket: %s\n", daemonSocketPath)
-			fmt.Printf("   PID:    %d\n", os.Getpid())
+			slog.Info("starting argus resident daemon", "socket", daemonSocketPath, "pid", os.Getpid())
 
 			if daemonRulesPath != "" {
 				if fi, err := os.Stat(daemonRulesPath); err == nil {
@@ -89,7 +98,7 @@ func newDaemonRunCmd() *cobra.Command {
 						}
 					}
 					if len(rules) > 0 {
-						fmt.Printf("   Quarry: Loaded %d detection rule(s) from %s\n", len(rules), daemonRulesPath)
+						slog.Info("loaded quarry rules", "count", len(rules), "path", daemonRulesPath)
 					}
 				}
 			}
@@ -98,7 +107,7 @@ func newDaemonRunCmd() *cobra.Command {
 				return fmt.Errorf("daemon server terminated with error: %w", err)
 			}
 
-			fmt.Println("Argus daemon gracefully stopped.")
+			slog.Info("argus daemon gracefully stopped")
 			return nil
 		},
 	}
