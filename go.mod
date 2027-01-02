@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/bonjoski/kit v0.1.3
 	github.com/bonjoski/kit/uds v0.1.0
-	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/mattn/go-isatty v0.0.24
 	github.com/spf13/cobra v1.10.2
 	go.uber.org/goleak v1.3.0
