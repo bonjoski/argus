@@ -40,8 +40,10 @@ func TestAdversarial_ARG03_SocketSecurityAndBoundedFrameReads(t *testing.T) {
 		t.Fatalf("SECURITY BYPASS: Server.Start unlinked symlinked socket path!")
 	}
 	if _, err := os.Stat(victimFile); err != nil {
+		_ = symSrv.Close()
 		t.Fatalf("victim file destroyed via symlink attack: %v", err)
 	}
+	_ = symSrv.Close()
 
 	// 2. Real socket must have 0600 permissions and bound line reads to 1 MiB
 	sockPath := filepath.Join(tmpDir, "d.sock")
@@ -53,14 +55,15 @@ func TestAdversarial_ARG03_SocketSecurityAndBoundedFrameReads(t *testing.T) {
 		_ = srv.Start(ctx)
 	}()
 
-	for i := 0; i < 50; i++ {
-		if fi, sErr := os.Lstat(sockPath); sErr == nil {
-			if perm := fi.Mode().Perm(); perm != 0600 {
-				t.Fatalf("expected 0600 socket permissions, got %04o", perm)
-			}
-			break
+	if !pollUntil(t, 500*time.Millisecond, func() bool {
+		fi, sErr := os.Lstat(sockPath)
+		return sErr == nil && fi.Mode().Perm() == 0600
+	}) {
+		fi, sErr := os.Lstat(sockPath)
+		if sErr != nil {
+			t.Fatalf("daemon socket did not appear in time: %v", sErr)
 		}
-		time.Sleep(10 * time.Millisecond)
+		t.Fatalf("expected 0600 socket permissions, got %04o", fi.Mode().Perm())
 	}
 	defer srv.Close()
 

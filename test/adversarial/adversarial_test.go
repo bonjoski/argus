@@ -697,16 +697,9 @@ func TestADV16_HighSpeedIPCDaemonPreFlightInterceptionAndFailover(t *testing.T) 
 	client := daemon.NewClient(sockPath).WithTimeout(1 * time.Second)
 
 	// 1. Verify Daemon becomes ready
-	deadline := time.Now().Add(2 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-		if client.Ping(context.Background()) == nil {
-			ready = true
-			break
-		}
-	}
-	if !ready {
+	if !pollAdvUntil(t, 2*time.Second, func() bool {
+		return client.Ping(context.Background()) == nil
+	}) {
 		t.Fatalf("ADV-16 Failed: daemon did not start listening")
 	}
 
@@ -736,9 +729,10 @@ func TestADV16_HighSpeedIPCDaemonPreFlightInterceptionAndFailover(t *testing.T) 
 	serverCancel()
 	_ = server.Close()
 
-	time.Sleep(100 * time.Millisecond)
 	// Daemon socket should be unreachable now
-	if client.Ping(context.Background()) == nil {
+	if !pollAdvUntil(t, 2*time.Second, func() bool {
+		return client.Ping(context.Background()) != nil
+	}) {
 		t.Errorf("ADV-16 Failed: expected ping to fail after daemon shutdown")
 	}
 }

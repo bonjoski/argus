@@ -226,12 +226,7 @@ func TestMirrorServer_CleanPackageProxied(t *testing.T) {
 	}()
 
 	// Wait for server to bind port
-	for i := 0; i < 50; i++ {
-		if server.Port() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMirrorReady(t, server)
 
 	mirrorURL := fmt.Sprintf("http://127.0.0.1:%d", server.Port())
 
@@ -281,12 +276,7 @@ func TestMirrorServer_MaliciousPackageBlocked(t *testing.T) {
 		_ = server.Start(ctx)
 	}()
 
-	for i := 0; i < 50; i++ {
-		if server.Port() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMirrorReady(t, server)
 
 	mirrorURL := fmt.Sprintf("http://127.0.0.1:%d", server.Port())
 
@@ -349,12 +339,7 @@ func TestMirrorServer_EnterprisePolicy(t *testing.T) {
 		_ = server.Start(ctx)
 	}()
 
-	for i := 0; i < 50; i++ {
-		if server.Port() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMirrorReady(t, server)
 
 	mirrorURL := fmt.Sprintf("http://127.0.0.1:%d", server.Port())
 
@@ -393,12 +378,7 @@ func TestMirrorServer_StatusAndHealth(t *testing.T) {
 		_ = server.Start(ctx)
 	}()
 
-	for i := 0; i < 50; i++ {
-		if server.Port() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMirrorReady(t, server)
 
 	mirrorURL := fmt.Sprintf("http://127.0.0.1:%d", server.Port())
 

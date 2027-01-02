@@ -48,9 +48,7 @@ func TestAdversarial_ARG04_MirrorFailsClosedOnVetErrorAndNilService(t *testing.T
 	defer cancel()
 	go func() { _ = srv.Start(ctx) }()
 
-	for i := 0; i < 50 && srv.Port() == 0; i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMirrorReady(t, srv)
 	defer srv.Close()
 
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/npm/phantom-pkg/-/phantom-pkg-1.0.0.tgz", srv.Port()))

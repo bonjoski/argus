@@ -34,8 +34,10 @@ func TestTelemetryBus_BasicIngest(t *testing.T) {
 		t.Fatalf("Ingest failed: %v", err)
 	}
 
-	// Give worker time to drain to file
-	time.Sleep(50 * time.Millisecond)
+	// Close flushes the drainWorker deterministically to the sink file.
+	if err := bus.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
 
 	data, err := os.ReadFile(sinkPath)
 	if err != nil {

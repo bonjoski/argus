@@ -63,12 +63,10 @@ func TestServerActionVetCancelsOnClose(t *testing.T) {
 	}()
 
 	client := NewClient(sockPath).WithTimeout(5 * time.Second)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if client.Ping(context.Background()) == nil {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+	if !pollUntil(t, 2*time.Second, func() bool {
+		return client.Ping(context.Background()) == nil
+	}) {
+		t.Fatal("daemon failed to become ready in time")
 	}
 
 	vetDone := make(chan error, 1)

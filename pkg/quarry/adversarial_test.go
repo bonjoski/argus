@@ -67,8 +67,22 @@ func TestAdversarial_ARG07_CorrelatorLRUEvictionTTLAndDispatcherSelfDialGuard(t 
 			t.Fatalf("Broadcast failed: %v", err)
 		}
 	}
-	time.Sleep(80 * time.Millisecond)
 
+	// Continuously assert SubscribersCount() stays 0 across a 100ms window to catch async self-dials.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	window := time.NewTimer(100 * time.Millisecond)
+	defer window.Stop()
+	for done := false; !done; {
+		if subs := disp.SubscribersCount(); subs != 0 {
+			t.Fatalf("SELF-DIAL BUG: in-process Dispatcher connected to its own socket (%d phantom subscribers)!", subs)
+		}
+		select {
+		case <-window.C:
+			done = true
+		case <-ticker.C:
+		}
+	}
 	if subs := disp.SubscribersCount(); subs != 0 {
 		t.Fatalf("SELF-DIAL BUG: in-process Dispatcher connected to its own socket (%d phantom subscribers)!", subs)
 	}

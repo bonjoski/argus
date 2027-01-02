@@ -74,17 +74,9 @@ func setupTestDaemon(t *testing.T) (*Server, *Client, string, func()) {
 	client := NewClient(sockPath).WithTimeout(1 * time.Second)
 
 	// Wait for daemon to become ready
-	deadline := time.Now().Add(2 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-		if client.Ping(context.Background()) == nil {
-			ready = true
-			break
-		}
-	}
-
-	if !ready {
+	if !pollUntil(t, 2*time.Second, func() bool {
+		return client.Ping(context.Background()) == nil
+	}) {
 		t.Fatalf("daemon failed to start listening within timeout")
 	}
 
@@ -204,13 +196,17 @@ func TestDaemon_GracefulShutdown(t *testing.T) {
 		t.Fatalf("shutdown failed: %v", err)
 	}
 
-	// Verify that client ping now fails
-	time.Sleep(200 * time.Millisecond)
-	if client.Ping(context.Background()) == nil {
+	// Verify that client ping now fails once shutdown completes
+	if !pollUntil(t, 2*time.Second, func() bool {
+		return client.Ping(context.Background()) != nil
+	}) {
 		t.Errorf("expected ping to fail after shutdown")
 	}
 
-	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+	if !pollUntil(t, 2*time.Second, func() bool {
+		_, err := os.Stat(sockPath)
+		return os.IsNotExist(err)
+	}) {
 		t.Errorf("expected socket file to be deleted on shutdown")
 	}
 }

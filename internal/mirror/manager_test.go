@@ -94,6 +94,7 @@ func TestMirrorManagerHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_MIRROR_HELPER_PROCESS") != "1" {
 		return
 	}
+	// Real OS subprocess fixture: stays alive until StartBackgroundMirror reaps the hung child.
 	time.Sleep(10 * time.Second)
 	os.Exit(0)
 }

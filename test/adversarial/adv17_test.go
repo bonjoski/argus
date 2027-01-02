@@ -136,11 +136,10 @@ func TestADV17_InlineRegistryMirrorPreFlightInterception(t *testing.T) {
 	}()
 
 	// Wait for mirror server readiness
-	for i := 0; i < 50; i++ {
-		if server.Port() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !pollAdvUntil(t, 2*time.Second, func() bool {
+		return server.Port() > 0
+	}) {
+		t.Fatalf("ADV-17 Failed: mirror server did not bind port in time")
 	}
 
 	mirrorURL := fmt.Sprintf("http://127.0.0.1:%d", server.Port())

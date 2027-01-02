@@ -25,8 +25,13 @@ func TestDispatcherBroadcastAndSubscribe(t *testing.T) {
 	}
 	defer dispatcher.Stop()
 
-	// Wait briefly for listener to become ready
-	time.Sleep(50 * time.Millisecond)
+	// Wait for listener socket to become ready
+	if !pollQuarryUntil(t, time.Second, func() bool {
+		_, sErr := os.Stat(sockPath)
+		return sErr == nil
+	}) {
+		t.Fatalf("dispatcher socket did not appear in time")
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -55,10 +60,11 @@ func TestDispatcherBroadcastAndSubscribe(t *testing.T) {
 		}()
 	}
 
-	// Give subscribers time to register
-	time.Sleep(100 * time.Millisecond)
-	if count := dispatcher.SubscribersCount(); count != numSubscribers {
-		t.Fatalf("Expected %d subscribers connected, got %d", numSubscribers, count)
+	// Wait for all subscribers to register
+	if !pollQuarryUntil(t, time.Second, func() bool {
+		return dispatcher.SubscribersCount() == numSubscribers
+	}) {
+		t.Fatalf("Expected %d subscribers connected, got %d", numSubscribers, dispatcher.SubscribersCount())
 	}
 
 	startBroadcast := time.Now()
@@ -136,7 +142,11 @@ func TestDispatcherDirectPush(t *testing.T) {
 		t.Fatalf("ListenAlerts failed: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	if !pollQuarryUntil(t, time.Second, func() bool {
+		return serverDispatcher.SubscribersCount() == 1
+	}) {
+		t.Fatalf("Expected 1 subscriber connected, got %d", serverDispatcher.SubscribersCount())
+	}
 
 	a := &Alert{
 		RuleName: "push-test",
@@ -169,7 +179,12 @@ func TestDispatcherBackpressureFailClosed(t *testing.T) {
 	}
 	defer dispatcher.Stop()
 
-	time.Sleep(50 * time.Millisecond)
+	if !pollQuarryUntil(t, time.Second, func() bool {
+		_, sErr := os.Stat(sockPath)
+		return sErr == nil
+	}) {
+		t.Fatalf("dispatcher socket did not appear in time")
+	}
 
 	// Connect a stalled raw subscriber that reads 0 bytes
 	rawConn, err := net.Dial("unix", sockPath)
@@ -178,8 +193,9 @@ func TestDispatcherBackpressureFailClosed(t *testing.T) {
 	}
 	defer rawConn.Close()
 
-	time.Sleep(50 * time.Millisecond)
-	if dispatcher.SubscribersCount() != 1 {
+	if !pollQuarryUntil(t, time.Second, func() bool {
+		return dispatcher.SubscribersCount() == 1
+	}) {
 		t.Fatalf("Expected 1 subscriber, got %d", dispatcher.SubscribersCount())
 	}
 

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"bonjoski/argus/internal/cache"
@@ -18,16 +19,23 @@ import (
 )
 
 type stubAdapter struct {
-	calls atomic.Int64
-	prov  *model.PackageProvenance
-	delay time.Duration
+	calls   atomic.Int64
+	prov    *model.PackageProvenance
+	entered chan struct{}
+	release chan struct{}
 }
 
 func (a *stubAdapter) Ecosystem() model.Ecosystem { return model.EcosystemNPM }
 func (a *stubAdapter) FetchProvenance(_ context.Context, _, _ string) (*model.PackageProvenance, string, error) {
 	a.calls.Add(1)
-	if a.delay > 0 {
-		time.Sleep(a.delay)
+	if a.entered != nil {
+		select {
+		case a.entered <- struct{}{}:
+		default:
+		}
+	}
+	if a.release != nil {
+		<-a.release
 	}
 	cp := *a.prov
 	return &cp, "etag-stub", nil
@@ -71,7 +79,6 @@ func TestAdversarial_ARG04_DegradedSubProbeNotCachedAndIntegrityBound(t *testing
 			IntegrityHash:     "sha512-authentic-v200",
 			RepositoryURL:     "https://github.com/org/established-lib",
 		},
-		delay: 25 * time.Millisecond,
 	}
 
 	// 1. With failing VCS sub-probe, ALLOW report MUST NOT be cached for 24h
@@ -88,25 +95,35 @@ func TestAdversarial_ARG04_DegradedSubProbeNotCachedAndIntegrityBound(t *testing
 	}
 
 	// 2. Healthy Vet under N=8 concurrency coalesces via singleflight and binds cache to IntegrityHash
-	adapter.calls.Store(0)
+	synctest.Test(t, func(t *testing.T) {
+		adapter.calls.Store(0)
+		adapter.entered = make(chan struct{}, 1)
+		adapter.release = make(chan struct{})
+		healthySvc := NewVettingService(store, []registry.Adapter{adapter}, nil, heuristics.DefaultEngine(), 24*time.Hour)
+
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				r, vErr := healthySvc.Vet(context.Background(), model.EcosystemNPM, "established-lib", "2.0.0")
+				if vErr != nil || r == nil {
+					t.Errorf("concurrent Vet failed: %v", vErr)
+				}
+			}()
+		}
+		<-adapter.entered
+		synctest.Wait()
+		close(adapter.release)
+		wg.Wait()
+
+		if calls := adapter.calls.Load(); calls != 1 {
+			t.Errorf("expected singleflight to coalesce N=8 concurrent requests into 1 registry fetch, got %d", calls)
+		}
+	})
+	adapter.entered = nil
+	adapter.release = nil
 	healthySvc := NewVettingService(store, []registry.Adapter{adapter}, nil, heuristics.DefaultEngine(), 24*time.Hour)
-
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			r, vErr := healthySvc.Vet(context.Background(), model.EcosystemNPM, "established-lib", "2.0.0")
-			if vErr != nil || r == nil {
-				t.Errorf("concurrent Vet failed: %v", vErr)
-			}
-		}()
-	}
-	wg.Wait()
-
-	if calls := adapter.calls.Load(); calls != 1 {
-		t.Errorf("expected singleflight to coalesce N=8 concurrent requests into 1 registry fetch, got %d", calls)
-	}
 
 	// Mismatched expected IntegrityHash MUST miss cache and fail closed against upstream mismatch
 	if _, _, hit, _ := store.GetReportWithIntegrity(context.Background(), model.EcosystemNPM, "established-lib", "2.0.0", "sha512-tampered"); hit {

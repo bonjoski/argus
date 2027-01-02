@@ -96,6 +96,7 @@ func TestDaemonManagerHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_DAEMON_HELPER_PROCESS") != "1" {
 		return
 	}
+	// Real OS subprocess fixture: stays alive until StartBackgroundDaemon reaps the hung child.
 	time.Sleep(10 * time.Second)
 	os.Exit(0)
 }

@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -31,15 +34,10 @@ func startBackpressureTestServer(t *testing.T, maxConns int, readTimeout, writeT
 	}()
 
 	// Wait until Start() finishes initializing listener/semaphore/timeouts and sets 0600 perms.
-	deadline := time.Now().Add(2 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		if fi, sErr := os.Stat(sockPath); sErr == nil && fi.Mode()&os.ModeSocket != 0 && fi.Mode().Perm() == 0o600 {
-			ready = true
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	ready := pollUntil(t, 2*time.Second, func() bool {
+		fi, sErr := os.Stat(sockPath)
+		return sErr == nil && fi.Mode()&os.ModeSocket != 0 && fi.Mode().Perm() == 0o600
+	})
 	if !ready {
 		cancel()
 		_ = srv.Close()
@@ -135,15 +133,10 @@ func TestDaemon_OverloadRejectionBurst(t *testing.T) {
 	held = nil
 
 	client := NewClient(sockPath).WithTimeout(time.Second)
-	deadline := time.Now().Add(time.Second)
-	for {
-		if err := client.Ping(context.Background()); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("daemon did not recover after releasing held slots")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !pollUntil(t, time.Second, func() bool {
+		return client.Ping(context.Background()) == nil
+	}) {
+		t.Fatalf("daemon did not recover after releasing held slots")
 	}
 }
 
@@ -164,6 +157,7 @@ func TestDaemon_PerFrameReadDeadlineRefreshesAndExpires(t *testing.T) {
 	// Send 3 pings spaced 80ms apart (total ~240ms > 150ms accept-time window).
 	for i := 1; i <= 3; i++ {
 		if i > 1 {
+			// Real OS Unix socket read-deadline refresh requires wall-clock spacing across frames.
 			time.Sleep(80 * time.Millisecond)
 		}
 		_ = conn.SetDeadline(time.Now().Add(time.Second))
@@ -180,11 +174,11 @@ func TestDaemon_PerFrameReadDeadlineRefreshesAndExpires(t *testing.T) {
 		}
 	}
 
-	// Idle longer than readTimeout: server must close the socket cleanly.
-	time.Sleep(readTimeout + 150*time.Millisecond)
-	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	if line, err := reader.ReadString('\n'); err == nil {
-		t.Fatalf("expected idle connection to close after readTimeout, got %s", fmt.Sprintf("%q", line))
+	// Idle longer than readTimeout: server must close the socket cleanly (io.EOF, not client deadline timeout).
+	_ = conn.SetReadDeadline(time.Now().Add(readTimeout + 500*time.Millisecond))
+	line, err := reader.ReadString('\n')
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF on idle connection after readTimeout, got err=%v line=%s", err, fmt.Sprintf("%q", line))
 	}
 }
 
@@ -206,24 +200,17 @@ func TestDaemon_StalledPartialFrameReleasesPermit(t *testing.T) {
 
 	// Give the server a brief moment to accept the stalled connection and hold the single permit,
 	// then verify a concurrent second connection is rejected while the stalled client holds the slot.
-	deadline := time.Now().Add(time.Second)
-	rejected := false
-	for time.Now().Before(deadline) {
+	rejected := pollUntil(t, time.Second, func() bool {
 		c, dErr := net.DialTimeout("unix", sockPath, 200*time.Millisecond)
 		if dErr != nil {
-			rejected = true
-			break
+			return true
 		}
 		_ = c.SetDeadline(time.Now().Add(300 * time.Millisecond))
 		_, _ = c.Write([]byte(`{"action":"ping"}` + "\n"))
 		_, rErr := bufio.NewReader(c).ReadString('\n')
 		_ = c.Close()
-		if rErr != nil {
-			rejected = true
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return rErr != nil
+	})
 	if !rejected || srv.RejectedConns() < 1 {
 		t.Fatalf("expected second client to be rejected while stalled client holds permit (rejected=%v, RejectedConns=%d)", rejected, srv.RejectedConns())
 	}
@@ -236,15 +223,10 @@ func TestDaemon_StalledPartialFrameReleasesPermit(t *testing.T) {
 
 	// Even before the client closes its socket fd, the server must have released the permit.
 	client := NewClient(sockPath).WithTimeout(time.Second)
-	recoverDeadline := time.Now().Add(time.Second)
-	for {
-		if err := client.Ping(context.Background()); err == nil {
-			break
-		}
-		if time.Now().After(recoverDeadline) {
-			t.Fatalf("daemon did not release permit after stalled client read-deadline timeout")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !pollUntil(t, time.Second, func() bool {
+		return client.Ping(context.Background()) == nil
+	}) {
+		t.Fatalf("daemon did not release permit after stalled client read-deadline timeout")
 	}
 }
 
@@ -260,7 +242,7 @@ func TestDaemon_ConcurrentAcceptAndCloseNoRace(t *testing.T) {
 				_ = c.Ping(context.Background())
 			}()
 		}
-		time.Sleep(2 * time.Millisecond)
+		runtime.Gosched()
 		if err := srv.Close(); err != nil {
 			t.Fatalf("iter %d srv.Close: %v", iter, err)
 		}
@@ -294,15 +276,17 @@ func TestDaemon_KeepaliveCapsCyclePermit(t *testing.T) {
 		}()
 
 		client := NewClient(sockPath).WithTimeout(time.Second)
-		for i := 0; i < 50 && client.Ping(ctx) != nil; i++ {
-			time.Sleep(10 * time.Millisecond)
+		if !pollUntil(t, 500*time.Millisecond, func() bool {
+			return client.Ping(ctx) == nil
+		}) {
+			t.Fatalf("daemon did not become ready")
 		}
 
 		// Retry dial+first ping briefly in case the readiness probe's permit is still releasing.
 		var conn net.Conn
 		var reader *bufio.Reader
 		pingFrame := []byte(`{"action":"ping"}` + "\n")
-		for attempt := 0; attempt < 50; attempt++ {
+		pollUntil(t, 500*time.Millisecond, func() bool {
 			c, dErr := net.DialTimeout("unix", sockPath, time.Second)
 			if dErr != nil {
 				t.Fatalf("dial unix: %v", dErr)
@@ -311,18 +295,16 @@ func TestDaemon_KeepaliveCapsCyclePermit(t *testing.T) {
 			_ = c.SetDeadline(time.Now().Add(time.Second))
 			if _, wErr := c.Write(pingFrame); wErr != nil {
 				_ = c.Close()
-				time.Sleep(5 * time.Millisecond)
-				continue
+				return false
 			}
 			if _, rErr := r.ReadString('\n'); rErr != nil {
 				_ = c.Close()
-				time.Sleep(5 * time.Millisecond)
-				continue
+				return false
 			}
 			conn = c
 			reader = r
-			break
-		}
+			return true
+		})
 		if conn == nil {
 			t.Fatalf("ping 0 failed: server did not accept after readiness probe")
 		}
@@ -346,13 +328,10 @@ func TestDaemon_KeepaliveCapsCyclePermit(t *testing.T) {
 
 		// Permit must be released cleanly for subsequent clients (brief retry bridges conn.Close -> sem.Release).
 		var pingErr error
-		for i := 0; i < 50; i++ {
-			if pingErr = client.Ping(ctx); pingErr == nil {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		if pingErr != nil {
+		if !pollUntil(t, 500*time.Millisecond, func() bool {
+			pingErr = client.Ping(ctx)
+			return pingErr == nil
+		}) {
 			t.Fatalf("expected permit to cycle cleanly after keepalive cap: %v", pingErr)
 		}
 	})
@@ -381,15 +360,17 @@ func TestDaemon_KeepaliveCapsCyclePermit(t *testing.T) {
 		}()
 
 		client := NewClient(sockPath).WithTimeout(time.Second)
-		for i := 0; i < 50 && client.Ping(ctx) != nil; i++ {
-			time.Sleep(10 * time.Millisecond)
+		if !pollUntil(t, 500*time.Millisecond, func() bool {
+			return client.Ping(ctx) == nil
+		}) {
+			t.Fatalf("daemon did not become ready")
 		}
 
 		// Retry dial+initial ping briefly in case the readiness probe's permit is still releasing.
 		var conn net.Conn
 		var reader *bufio.Reader
 		pingFrame := []byte(`{"action":"ping"}` + "\n")
-		for attempt := 0; attempt < 50; attempt++ {
+		pollUntil(t, 500*time.Millisecond, func() bool {
 			c, dErr := net.DialTimeout("unix", sockPath, time.Second)
 			if dErr != nil {
 				t.Fatalf("dial unix: %v", dErr)
@@ -398,18 +379,16 @@ func TestDaemon_KeepaliveCapsCyclePermit(t *testing.T) {
 			_ = c.SetDeadline(time.Now().Add(time.Second))
 			if _, wErr := c.Write(pingFrame); wErr != nil {
 				_ = c.Close()
-				time.Sleep(5 * time.Millisecond)
-				continue
+				return false
 			}
 			if _, rErr := r.ReadString('\n'); rErr != nil {
 				_ = c.Close()
-				time.Sleep(5 * time.Millisecond)
-				continue
+				return false
 			}
 			conn = c
 			reader = r
-			break
-		}
+			return true
+		})
 		if conn == nil {
 			t.Fatalf("initial ping failed: server did not accept after readiness probe")
 		}
@@ -422,13 +401,10 @@ func TestDaemon_KeepaliveCapsCyclePermit(t *testing.T) {
 		}
 
 		var pingErr error
-		for i := 0; i < 50; i++ {
-			if pingErr = client.Ping(ctx); pingErr == nil {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		if pingErr != nil {
+		if !pollUntil(t, 500*time.Millisecond, func() bool {
+			pingErr = client.Ping(ctx)
+			return pingErr == nil
+		}) {
 			t.Fatalf("expected permit to cycle cleanly after maxConnLifetime: %v", pingErr)
 		}
 	})
