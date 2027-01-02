@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -199,17 +200,23 @@ func TestDispatcherBackpressureFailClosed(t *testing.T) {
 		t.Fatalf("Expected 1 subscriber, got %d", dispatcher.SubscribersCount())
 	}
 
-	// Squeezing non-critical alerts to fill socket buffer and subscriber channel buffer (100)
-	for i := 0; i < 2000; i++ {
+	// Squeezing padded non-critical alerts to fill Linux/macOS socket buffer and subscriber channel buffer (100)
+	// well before subscriberWorker's 50ms write deadline.
+	pad := strings.Repeat("x", 4096)
+	for i := 0; i < 200; i++ {
 		_ = dispatcher.Broadcast(&Alert{
 			RuleName: "info-alert",
 			Severity: "INFO",
 			Action:   "alert",
+			Details:  map[string]any{"pad": pad},
 		})
 	}
 
 	if dispatcher.TotalDropped() == 0 {
 		t.Fatalf("Expected non-critical alerts to be dropped when buffer full")
+	}
+	if dispatcher.SubscribersCount() != 1 {
+		t.Fatalf("Expected stalled subscriber to remain connected before critical broadcast, got %d", dispatcher.SubscribersCount())
 	}
 
 	// Now broadcast a CRITICAL killswitch alert. Since the single subscriber is saturated,
